@@ -3,16 +3,26 @@
   const $ = id => document.getElementById(id);
   const families = ['claude', 'codex'];
   const familyName = family => ({ claude:'Claude', codex:'Codex' }[family] || family);
+  const className = value => ({ dsh:'DSH' }[value] || value);
   const time = value => value && !value.startsWith('0001-') ? new Date(value).toLocaleString() : '—';
-  const state = { records:[], status:null, family:'claude', drafts:{}, checked:new Set(), busy:false, loading:false, timer:0, previewTimer:0, sequence:0, editorStamp:'', gateDirty:false };
+  const state = { records:[], status:null, family:'claude', drafts:{}, checked:new Set(), busy:false, loading:false, timer:0, previewTimer:0, sequence:0, editorStamp:'', gateDirty:false, search:'' };
+  try {
+    const saved = localStorage.getItem('custom-header:family');
+    if (saved === 'claude' || saved === 'codex') state.family = saved;
+  } catch { /* storage can be unavailable inside the management frame */ }
   function el(tag, text, className) {
     const node = document.createElement(tag);
     if (text !== undefined) node.textContent = text;
     if (className) node.className = className;
     return node;
   }
-  function notice(text, error = false) { $('notice').textContent = text; $('notice').className = error ? 'error' : ''; }
-  function visibleRecords() { return state.records.filter(r => r.family === state.family); }
+  function notice(text, error = false) { $('notice').textContent = text; $('notice').className = 'notice' + (error ? ' error' : ''); }
+  function matchesSearch(record) {
+    if (!state.search) return true;
+    const haystack = [record.id, record.caller_id, record.key_label, record.headers?.['User-Agent'], record.headers?.Originator].filter(Boolean).join(' ').toLowerCase();
+    return haystack.includes(state.search);
+  }
+  function visibleRecords() { return state.records.filter(r => r.family === state.family && matchesSearch(r)); }
   function activeToken(family) {
     const active = state.status?.applied?.[family];
     return active ? active.record.id + ':' + active.applied_at : '';
@@ -246,7 +256,7 @@
     $('count').textContent = records.length;
     $('key-count').textContent = groups.size + ' 个 key';
     $('records').replaceChildren();
-    if (!records.length) $('records').append(el('p', '暂无快照。可以直接在右侧填写，也可以通过 CPA 发送客户端请求后刷新。', 'empty'));
+    if (!records.length) $('records').append(el('p', state.search ? '没有匹配的快照。' : '暂无快照。可以直接在右侧填写，也可以通过 CPA 发送客户端请求后刷新。', 'empty'));
     const draft = state.drafts[state.family], active = state.status?.applied?.[state.family];
     for (const [caller, group] of groups) {
       const section = el('section', undefined, 'key-group'); section.dataset.caller = caller;
@@ -358,6 +368,26 @@
     for (const input of $('records').querySelectorAll('input, button')) input.disabled = disabled;
     renderSelection();
   }
+  function renderClasses() {
+    const items = state.status?.classes || [];
+    const panel = $('classes-panel'), list = $('classes');
+    panel.hidden = items.length === 0;
+    $('classes-count').textContent = items.length;
+    list.replaceChildren();
+    for (const item of items) {
+      const row = el('div', undefined, 'class-row');
+      row.append(el('p', `${className(item.class)} · ${item.key_label} · ${item.model || '模型未记录'} · ${time(item.started_at)}`, 'class-title'));
+      const detail = [item.user_agent || 'UA 未记录'];
+      if (item.originator) detail.push('Originator: ' + item.originator);
+      if (item.provider) detail.push('上游: ' + item.provider);
+      if (item.session_token) detail.push('会话: ' + item.session_token);
+      if (item.session_id) detail.push('规范化: ' + item.session_id);
+      if (item.outcome) detail.push('结果: ' + item.outcome);
+      if (item.applied_record_id) detail.push('应用快照: ' + item.applied_record_id.slice(0, 12));
+      row.append(el('p', detail.join(' · '), 'field-note'));
+      list.append(row);
+    }
+  }
   function render() {
     const active = state.status?.applied?.[state.family];
     for (const family of families) {
@@ -373,7 +403,7 @@
       : state.family === 'codex' ? '尚未启用完整身份快照，保留请求中的元数据与环境时间。' : '各字段可独立填写；全部留空后保存将停用该渠道。';
     $('native-status').textContent = active?.native?.message || '';
     $('apply').textContent = '保存并应用到 ' + familyName(state.family);
-    renderFields(); renderDraftInfo(); renderRecords(); renderComparison();
+    renderFields(); renderDraftInfo(); renderRecords(); renderComparison(); renderClasses();
     $('errors').textContent = [state.status?.last_error, state.status?.lookup_error].filter(Boolean).join(' ');
     $('recovery').hidden = !state.status?.recovery_required;
     if (!state.gateDirty) {
@@ -436,6 +466,7 @@
   function switchFamily(family) {
     if (state.busy || state.family === family) return;
     state.family = family; state.checked.clear(); clearTimeout(state.previewTimer);
+    try { localStorage.setItem('custom-header:family', family); } catch { /* ignore storage failures */ }
     render(); loadPreview();
   }
   for (const family of families) {
@@ -447,8 +478,19 @@
       switchFamily(next); $('tab-' + next).focus();
     });
   }
+  $('record-search').addEventListener('input', event => {
+    state.search = event.target.value.trim().toLowerCase();
+    state.checked.clear();
+    renderRecords();
+  });
   $('refresh').addEventListener('click', () => { window.customHeaderBridge?.reset(); refresh(); });
   $('comparison').addEventListener('toggle', () => { renderComparison(); loadPreview(); });
+  $('editor-form').addEventListener('keydown', event => {
+    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !$('apply').disabled) {
+      event.preventDefault();
+      $('apply').click();
+    }
+  });
   $('editor-form').addEventListener('submit', event => {
     event.preventDefault();
     const draft = state.drafts[state.family], missing = missingCodexFields(draft);

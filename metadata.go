@@ -456,12 +456,12 @@ func (m metadataInput) rewriteUpdatesWith(fields map[string]string, applied bool
 		}
 		turn = string(raw)
 		headers.Set(turnHeader, turn)
-	case fill != nil:
+	case fill != nil && fill.Plan.fills():
 		turn = string(marshalMembers(fill.turnMembers()))
 		headers.Set(turnHeader, turn)
 	}
 	if m.client == nil {
-		if fill != nil && turn != "" && responsesBody(m.bodyRoot) {
+		if fill != nil && fill.Plan.BodyClientMetadata && turn != "" && responsesBody(m.bodyRoot) {
 			return headers, map[string]json.RawMessage{"client_metadata": marshalMembers(fill.clientMembers(turn))}, nil
 		}
 		return headers, nil, nil
@@ -481,7 +481,7 @@ func (m metadataInput) rewriteUpdatesWith(fields map[string]string, applied bool
 		if expected != string(m.bodyTurn.object.raw) {
 			updates["x-codex-turn-metadata"] = jsonString(expected)
 		}
-	} else if fill != nil && turn != "" && responsesBody(m.bodyRoot) {
+	} else if fill != nil && fill.Plan.BodyClientMetadata && turn != "" && responsesBody(m.bodyRoot) {
 		updates["x-codex-turn-metadata"] = jsonString(turn)
 	}
 	if m.mirror != nil {
@@ -492,10 +492,10 @@ func (m metadataInput) rewriteUpdatesWith(fields map[string]string, applied bool
 		if v != *m.mirror {
 			updates["x-codex-installation-id"] = jsonString(v)
 		}
-	} else if fill != nil && fill.Installation != "" && responsesBody(m.bodyRoot) {
+	} else if fill != nil && fill.Plan.Identity == sourceDerive && fill.Installation != "" && responsesBody(m.bodyRoot) {
 		updates["x-codex-installation-id"] = jsonString(fill.Installation)
 	}
-	if fill != nil && turn != "" {
+	if fill != nil && fill.Plan.BodyClientMetadata && turn != "" {
 		// Complete the identity members official clients keep next to the turn
 		// metadata, without touching members the caller already sent.
 		for _, member := range fill.clientMembers(turn) {

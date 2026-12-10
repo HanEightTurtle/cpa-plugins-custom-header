@@ -275,7 +275,7 @@ func TestOpenAICompatibilityAndNonTargetConfigKeysPassThrough(t *testing.T) {
 }
 
 func TestRecognizesCurrentCodexClientsWithoutOriginator(t *testing.T) {
-	for _, ua := range []string{"codex-tui/0.154.0 (Mac OS 26.5.2; arm64)", "codex-exec/0.154.0", "codex_cli_rs/0.151.0", "codex_vscode/0.1.0", "codex_desktop/0.163.0", "codex-desktop/0.163.0", "Codex Desktop/0.163.0-alpha.11 (Mac OS 26.5.0; arm64) unknown (Codex Desktop; 26.1016.51333)"} {
+	for _, ua := range []string{"codex-tui/0.154.0 (Mac OS 26.5.2; arm64)", "codex-exec/0.154.0", "codex_exec/0.154.0", "codex_cli_rs/0.151.0", "codex_vscode/0.1.0", "codex_desktop/0.163.0", "codex-desktop/0.163.0", "codex_atlas/0.175.0", "codex_chatgpt_desktop/0.175.0", "Codex Desktop/0.163.0-alpha.11 (Mac OS 26.5.0; arm64) unknown (Codex Desktop; 26.1016.51333)"} {
 		if got := familyOf(http.Header{"User-Agent": {ua}}); got != "codex" {
 			t.Errorf("%s classified as %q", ua, got)
 		}

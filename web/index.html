@@ -9,68 +9,127 @@
   <script defer src="./app.js"></script>
 </head>
 <body>
-  <main>
-    <header class="page-header">
-      <div><p class="eyebrow">CPA · CLIENT IDENTITY</p><h1>Custom Header</h1><p class="description">从历史快照填入，或直接编辑客户端特征。</p></div>
-      <button id="refresh" class="secondary">刷新</button>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">CH</span>
+        <div class="brand-copy">
+          <p class="eyebrow">CPA · CLIENT IDENTITY</p>
+          <h1>Custom Header</h1>
+          <p class="description">采集客户端特征，按渠道应用官方身份，并对照实际出站字段。</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <p id="notice" class="notice" role="status" aria-live="polite">正在读取配置…</p>
+        <button id="refresh" class="secondary" type="button">刷新</button>
+      </div>
     </header>
-    <p id="notice" role="status" aria-live="polite">正在读取配置…</p>
-    <div id="errors" role="alert"></div>
-    <p id="recovery" hidden><span>原生配置操作需要恢复，当前请求已暂停。</span> <button id="recover" class="secondary">恢复未完成操作</button></p>
-    <div class="channel-tabs" role="tablist" aria-label="客户端渠道">
+
+    <div id="errors" class="error-banner" role="alert"></div>
+    <p id="recovery" class="recovery-banner" hidden><span>原生配置操作需要恢复，当前请求已暂停。</span> <button id="recover" class="secondary" type="button">恢复未完成操作</button></p>
+
+    <nav class="tabs" role="tablist" aria-label="客户端渠道">
       <button id="tab-claude" role="tab" aria-selected="true" aria-controls="channel-panel" data-family="claude">Claude <span class="tab-status">未启用</span></button>
       <button id="tab-codex" role="tab" aria-selected="false" aria-controls="channel-panel" data-family="codex" tabindex="-1">Codex <span class="tab-status">未启用</span></button>
-    </div>
-    <section id="channel-panel" class="workspace" role="tabpanel" aria-labelledby="tab-claude">
-      <aside class="panel records-panel" aria-labelledby="records-title">
-        <div class="panel-header"><h2 id="records-title">历史快照 <span id="count" class="badge">0</span></h2><span id="key-count" class="muted"></span></div>
-        <p class="muted">每个 key 保留最近 <span id="history-limit">5</span> 份不同内容。选择快照填入编辑区。</p>
-        <div class="bulk-actions"><label><input id="select-all" type="checkbox"> 全选当前渠道</label><button id="delete-selected" class="text-button danger" disabled>删除选中（0）</button></div>
-        <div id="records" class="record-list"></div>
-      </aside>
-      <div class="editor-column">
-        <section class="panel editor-panel" aria-labelledby="editor-title">
-          <div class="panel-header"><div><p class="eyebrow">应用配置</p><h2 id="editor-title">Claude</h2></div><span id="active-state" class="badge">未启用</span></div>
-          <p id="active-meta" class="muted"></p>
-          <div class="editor-heading"><h3>编辑字段</h3><span id="draft-state" class="draft-state"></span></div>
-          <p id="draft-source" class="muted"></p>
-          <p id="field-help" class="field-help"></p>
-          <form id="editor-form">
-            <div id="editor-fields" class="field-grid"></div>
-            <div id="extra-fields" class="extra-fields" hidden>
-              <label class="sr-only" for="extra-name">新增 X-Stainless 字段名</label>
-              <input id="extra-name" type="text" placeholder="X-Stainless-…" maxlength="256" autocomplete="off" spellcheck="false">
-              <button id="add-field" type="button" class="secondary">添加字段</button>
+    </nav>
+
+    <main class="layout">
+      <section id="channel-panel" class="workspace" role="tabpanel" aria-labelledby="tab-claude">
+        <aside class="panel records-panel" aria-labelledby="records-title">
+          <div class="panel-header">
+            <div>
+              <p class="eyebrow">来源</p>
+              <h2 id="records-title">历史快照 <span id="count" class="badge">0</span></h2>
             </div>
-            <div class="editor-actions">
-              <button id="apply" type="submit" disabled>保存并应用到 Claude</button>
-              <div class="secondary-actions"><button id="reset-draft" type="button" class="text-button">载入已保存配置</button><button id="clear-draft" type="button" class="text-button">清空表单</button><button id="disable" type="button" class="text-button danger" disabled>停用</button></div>
+            <span id="key-count" class="muted"></span>
+          </div>
+          <p class="panel-hint">每个 key 保留最近 <span id="history-limit">5</span> 份不同内容。选择快照填入右侧编辑区。</p>
+          <input id="record-search" class="search" type="search" placeholder="筛选 key、UA 或记录 ID" autocomplete="off" />
+          <div class="bulk-actions">
+            <label class="check-label"><input id="select-all" type="checkbox" /> 全选当前渠道</label>
+            <button id="delete-selected" class="text-button danger" type="button" disabled>删除选中（0）</button>
+          </div>
+          <div id="records" class="record-list"></div>
+        </aside>
+
+        <div class="editor-column">
+          <section class="panel editor-panel" aria-labelledby="editor-title">
+            <div class="panel-header">
+              <div>
+                <p class="eyebrow">应用配置</p>
+                <h2 id="editor-title">Claude</h2>
+              </div>
+              <span id="active-state" class="badge">未启用</span>
             </div>
-          </form>
-          <p id="native-status" class="field-note"></p>
-        </section>
-        <details id="comparison" class="panel comparison-panel">
-          <summary><span>值对照与发送前日志</span><span class="muted">按当前编辑值计算</span></summary>
-          <div id="detail" aria-live="polite"></div>
-        </details>
-      </div>
-    </section>
-    <details class="panel gatekeeper">
-      <summary><span>客户端最低版本</span><span class="muted">按原始客户端版本准入</span></summary>
-      <p class="muted">留空不限制。低于最低版本或版本异常时拒绝请求。</p>
-      <form id="gate-form">
-        <label for="claude-min">Claude <input id="claude-min" type="text" maxlength="128" placeholder="例如 2.1.280" autocomplete="off"></label>
-        <label for="codex-min">Codex <input id="codex-min" type="text" maxlength="128" placeholder="例如 0.160.0" autocomplete="off"></label>
-        <button id="save-gate" type="submit">保存版本要求</button>
-      </form>
-    </details>
-    <details class="panel explanation">
-      <summary>如何理解应用值</summary>
-      <p>保存后，该渠道的后续请求使用应用配置。采集新快照、删除或自动淘汰历史快照均不改变已保存配置。</p>
-      <p>应用仅保存 CPA 原生设置，其他字段在当前请求中尝试补充。凭证自定义请求头由你维护，可能优先于编辑值。停用时还原受控字段的应用前配置；若字段被外部修改，会提示冲突。</p>
-      <p>原生值只展示内置默认值。应用预测按当前草稿与参考场景计算；插件处理观测和发送前日志分别展示，均不证明上游已接收请求。</p>
-    </details>
-    <footer><span id="stats"></span><span id="storage"></span></footer>
-  </main>
+            <p id="active-meta" class="panel-hint"></p>
+
+            <div class="editor-heading">
+              <h3>编辑字段</h3>
+              <span id="draft-state" class="draft-state"></span>
+            </div>
+            <p id="draft-source" class="panel-hint"></p>
+            <p id="field-help" class="field-help"></p>
+
+            <form id="editor-form">
+              <div id="editor-fields" class="field-grid"></div>
+              <div id="extra-fields" class="extra-fields" hidden>
+                <label class="sr-only" for="extra-name">新增 X-Stainless 字段名</label>
+                <input id="extra-name" type="text" placeholder="X-Stainless-…" maxlength="256" autocomplete="off" spellcheck="false" />
+                <button id="add-field" type="button" class="secondary">添加字段</button>
+              </div>
+              <div class="editor-actions">
+                <button id="apply" type="submit" disabled>保存并应用到 Claude</button>
+                <div class="secondary-actions">
+                  <button id="reset-draft" type="button" class="text-button">载入已保存配置</button>
+                  <button id="clear-draft" type="button" class="text-button">清空表单</button>
+                  <button id="disable" type="button" class="text-button danger" disabled>停用</button>
+                </div>
+              </div>
+            </form>
+            <p id="native-status" class="field-note"></p>
+          </section>
+
+          <details id="comparison" class="panel comparison-panel">
+            <summary>
+              <span>值对照与发送前日志</span>
+              <span class="muted">按当前编辑值计算</span>
+            </summary>
+            <div id="detail" aria-live="polite"></div>
+          </details>
+        </div>
+      </section>
+
+      <details id="classes-panel" class="panel classes-panel" hidden>
+        <summary>
+          <span>客户端类别观察 <span id="classes-count" class="badge">0</span></span>
+          <span class="muted">没有身份快照的调用方最近请求</span>
+        </summary>
+        <p class="panel-hint">只读观测，不参与应用配置：DSH 通过渠道身份调用时，这里显示它实际发送的 UA、会话令牌和所选上游。</p>
+        <div id="classes" class="class-list"></div>
+      </details>
+
+      <details class="panel gatekeeper">
+        <summary><span>客户端最低版本</span><span class="muted">按原始客户端版本准入</span></summary>
+        <p class="panel-hint">留空不限制。低于最低版本或版本异常时拒绝请求。</p>
+        <form id="gate-form" class="gate-form">
+          <label for="claude-min">Claude <input id="claude-min" type="text" maxlength="128" placeholder="例如 2.1.280" autocomplete="off" /></label>
+          <label for="codex-min">Codex <input id="codex-min" type="text" maxlength="128" placeholder="例如 0.160.0" autocomplete="off" /></label>
+          <button id="save-gate" type="submit">保存版本要求</button>
+        </form>
+      </details>
+
+      <details class="panel explanation">
+        <summary>如何理解应用值</summary>
+        <p>保存后，该渠道的后续请求使用应用配置。采集新快照、删除或自动淘汰历史快照均不改变已保存配置。</p>
+        <p>应用仅保存 CPA 原生设置，其他字段在当前请求中尝试补充。凭证自定义请求头由你维护，可能优先于编辑值。停用时还原受控字段的应用前配置；若字段被外部修改，会提示冲突。</p>
+        <p>原生值只展示内置默认值。应用预测按当前草稿与参考场景计算；插件处理观测和发送前日志分别展示，均不证明上游已接收请求。</p>
+      </details>
+    </main>
+
+    <footer class="statusbar">
+      <span id="stats"></span>
+      <span id="storage"></span>
+    </footer>
+  </div>
 </body>
 </html>

@@ -80,6 +80,10 @@ make install PLUGIN_DIR="/path/to/CPA/plugins/linux/amd64"
 
 当调用方未被识别为 Codex、但请求被路由到 Codex 渠道且该渠道已应用完整身份时，插件在 `after` 中合成官方客户端的稳定字段。所有值都从本次请求、所选凭证和已应用快照推导，写进请求但不落盘，同一 `RequestID` 的重试、换凭证和 WS 同轮重放得到相同结果。
 
+从 1.1.0 起，插件按入站 `User-Agent` 区分调用方类别：官方 Codex 类（`codex_cli_rs`、`codex-tui`、`codex_desktop`、`codex_exec`、`codex_vscode`、`codex_atlas`、`hapi`）不触发本节的补齐；DSH（`deepseek-harness`）与未知调用方仍按本节补齐。类别只决定是否补齐，不改变应用身份（UA、Originator、Beta、`installation_id` 仍取渠道快照）。此前未识别的 `codex_exec`、`codex_atlas`、`codex_chatgpt_desktop` 前缀现在按官方客户端采集、不再补造。
+
+DSH 的会话标题辅助请求不生成完整 turn 身份：只写正文 `client_metadata.x-codex-turn-metadata = {"thread_source":"thread_title"}`，不写 `X-Codex-Turn-Metadata`、`Thread-Id`、`X-Codex-Window-Id`，也不改写环境时间。判定优先看 DSH 的 plain-session-id 插件加的 hop-local 头 `X-Dsh-Request-Purpose: session-title`，该头只用于分类、不参与身份值推导，并在发往上游前删除；只有缺少该头时，才退回检查首个输入消息的固定标题指令前缀。
+
 | 字段 | 来源 | 说明 |
 | --- | --- | --- |
 | `installation_id` | 已应用快照 | 三处容器（请求头、正文轮次元数据、正文镜像）缺失即补齐 |
@@ -202,6 +206,8 @@ Codex Desktop 的 `User-Agent: Codex Desktop/…`（名称含空格）或 `Origi
 
 快照特征头最多 1024 字节，每份记录最多 64 个完整特征头；轮次 JSON 最多 64 KiB、最多 128 个工作区。模型请求超过输入限制返回 413。新采集每个 key、每类客户端按 5 份不同历史内容执行淘汰，全局最多保存 2048 条记录、2048 份最近请求上下文、10000 个在途快照，数据文件最大 32 MiB。先执行组内淘汰，再检查全局上限；全局满额时仍更新已有组合，组内满 5 份的 key 仍可替换最旧组合。在途请求 24 小时兜底过期。
 
+DSH（`deepseek-harness/…`）没有身份家族，不进入历史快照；插件按调用方保存一条只读的类别观察（UA、会话令牌、规范化 id、所选上游、模型、结果），24 小时过期，全局最多 2048 条，同样受数据文件大小上限约束。
+
 采集与请求上下文每秒合并落盘，文件权限为 `0600`，通过临时文件原子替换。手动操作保存成功才生效。落盘失败保留内存数据并重试，模型请求继续；异常退出可能丢失未刷盘数据。
 
 ## 管理 API
@@ -213,7 +219,7 @@ Codex Desktop 的 `User-Agent: Codex Desktop/…`（名称含空格）或 `Origi
 | 方法 | 路径 | 参数 / 内容 |
 | --- | --- | --- |
 | GET | `/records` | 排序后的记录列表、全局 `limit` 和每组 `per_key_limit` |
-| GET | `/status` | 生效配置、来源、`editable_fields`、统计、存储状态及数据格式版本 |
+| GET | `/status` | 生效配置、来源、`editable_fields`、统计、存储状态、`classes` 类别观察及数据格式版本 |
 | GET | `/preview?record_id=…` | 预览一条采集记录 |
 | GET | `/preview?applied_family=codex` | 预览独立启用快照，包括来源记录已删除的情况 |
 | POST | `/apply` | `{"record_id":"…"}` |
@@ -223,6 +229,8 @@ Codex Desktop 的 `User-Agent: Codex Desktop/…`（名称含空格）或 `Origi
 | POST | `/disable` | `{"family":"claude"}` 或 `{"family":"codex"}` |
 | POST | `/gatekeeper` | `{"codex_min_version":"0.160.0","claude_min_version":""}` |
 | POST | `/recover` | `{}`，恢复中断的原生操作 |
+
+`status.classes` 是 DSH 等无身份快照调用方的最近请求观察，只读：包含 `class`、key 标签、UA、会话令牌与规范化 id、上游、模型、时间、尝试次数、结果和应用快照 id。它不参与应用、删除或原生配置，也不进入历史快照；页面的“客户端类别观察”面板直接展示这些行。
 
 编辑值提交采用完整替换，不是增量合并。Codex 四个身份字段部分填写时，应用及预览返回 `400` 并列明缺失字段，不修改当前配置；`{"family":"codex","headers":{}}` 或 `{"family":"claude","headers":{}}` 等同对应渠道的 `/disable`，还原受控字段的应用前配置并删除活动快照。至少提交 `headers`、`turn_metadata` 对象或 `timezone` 字符串；值必须是字符串，`null`、重复成员、大小写重复头、控制字符和白名单外字段均拒绝。草稿请求上限 512 KiB，字段长度和数量沿用采集限制。Claude 字段保持独立，可手动添加除 `X-Stainless-Async` 之外的 `X-Stainless-*`。
 
@@ -254,3 +262,14 @@ UI_SMOKE=1 make integration CPA_BIN=/path/to/official/CLIProxyAPI
 兼容性回归已使用官方 v8.1.20，验证凭证自定义头在 HTTP/SSE/WS 中的优先级、配置生命周期不修改凭证头、应用后新增 API-key 的 UA/Beta 补充，以及 Claude 软件版本与预览结果。另验证 Claude `never` 模式下的配置基线回退、较新软件版本保留及设备缓存绕过，`cli` 与 `cli-bg` 请求及预览边界，以及 `sdk-cli` cloak 入口点对 User-Agent 的实际改写和预览 `unknown`。单元测试覆盖 schema 12 宿主注册／重配置和旧宿主拒绝、Claude cloak 入口点解析、外部修改冲突、热切换保护及旧数据格式拒绝。
 
 浏览器测试使用 Playwright，可通过 `PLAYWRIGHT_MODULE` 或 `PLAYWRIGHT_MCP_ENDPOINT` 指定已有安装或浏览器服务。覆盖按 key 分组、快照填入后编辑、完整手动配置、部分字段禁止保存、清空后停用、时区依赖身份快照、失败后保留草稿、渠道切换、自动刷新保持输入焦点、预览竞态、批量删除、删除后继续编辑、窄屏与深色布局，以及同源鉴权桥和回退。常规检查还覆盖每组历史淘汰、并发采集、原子持久化、失败回滚、日志歧义和敏感信息过滤。
+
+## 变更记录
+
+### 1.4.0
+
+- 按 `User-Agent` / `Originator` 区分 Codex、Claude、DSH 与未知客户端；`codex_exec/`、`codex_atlas/`、`codex_chatgpt_desktop/` 归入官方类，不再补造。
+- Codex 补齐收敛为显式 `IdentityPlan`（`identity_plan.go`），按成员分组过滤，输出与原实现逐字节一致。
+- 新增 DSH 只读类别观察与 `/status.classes`，管理页增加对应面板并改版。
+- session 派生顺序改为 `prompt_cache_key` 优先（`session_derivation.go`）。
+- 标题辅助请求不再套用完整 turn 身份：优先识别 DSH 的 `X-Dsh-Request-Purpose: session-title` 头并在发往上游前删除，缺失时退回标题指令前缀检测。
+- 存储格式（`custom-header/v1`）、配置结构与已应用快照均不变。

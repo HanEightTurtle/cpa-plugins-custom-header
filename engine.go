@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -66,13 +67,14 @@ type snapshot struct {
 	Native    *nativeState         `json:"native,omitempty"`
 }
 type document struct {
-	Format     string                    `json:"format"`
-	Version    int                       `json:"version"`
-	Records    map[string]record         `json:"records"`
-	Applied    map[string]snapshot       `json:"applied"`
-	Latest     map[string]requestContext `json:"latest"`
-	Gatekeeper gatekeeper                `json:"gatekeeper"`
-	Recovery   []nativeChange            `json:"recovery,omitempty"`
+	Format     string                      `json:"format"`
+	Version    int                         `json:"version"`
+	Records    map[string]record           `json:"records"`
+	Applied    map[string]snapshot         `json:"applied"`
+	Latest     map[string]requestContext   `json:"latest"`
+	Classes    map[string]classObservation `json:"classes,omitempty"`
+	Gatekeeper gatekeeper                  `json:"gatekeeper"`
+	Recovery   []nativeChange              `json:"recovery,omitempty"`
 }
 type pendingRequest struct {
 	Applied        map[string]snapshot
@@ -83,6 +85,9 @@ type pendingRequest struct {
 	PinnedAuth     string
 	Replayed       bool
 	ClaudeFallback bool
+	Class          clientClass
+	ClassObs       *classObservation
+	TitleHelper    bool
 	Context        requestContext
 }
 type counters struct {
@@ -117,7 +122,7 @@ type engine struct {
 }
 
 func emptyDocument() document {
-	return document{Format: storeFormat, Version: storeVersion, Records: make(map[string]record), Applied: make(map[string]snapshot), Latest: make(map[string]requestContext)}
+	return document{Format: storeFormat, Version: storeVersion, Records: make(map[string]record), Applied: make(map[string]snapshot), Latest: make(map[string]requestContext), Classes: make(map[string]classObservation)}
 }
 func newEngine(cfg config, lookup func(string) (string, error)) *engine {
 	e := &engine{cfg: cfg, doc: emptyDocument(), pending: make(map[string]pendingRequest), replay: make(map[string]pendingRequest), lookup: lookup, write: atomicWrite, stop: make(chan struct{}), done: make(chan struct{})}
@@ -234,6 +239,9 @@ func (e *engine) before(req pluginapi.RequestInterceptRequest) pluginapi.Request
 	pending = pendingRequest{
 		Applied: freezeSnapshots(e.doc.Applied), Started: now, Before: now, StoreEpoch: e.storeEpoch,
 		SocketSession: socket, PinnedAuth: pinned, ClaudeFallback: claudeMessagesFallback(req),
+		// Classify before identifyFamily can return early for an unknown caller:
+		// after() must still know the caller class for those requests.
+		Class: classify(req.Headers),
 	}
 	e.pending[req.RequestID] = pending
 	caller, _ := req.Metadata["caller_scope"].(string)
@@ -242,6 +250,24 @@ func (e *engine) before(req pluginapi.RequestInterceptRequest) pluginapi.Request
 		return rejectRequest(err)
 	}
 	if family == "" {
+		pending.TitleHelper = titleHelperPurpose(req.Headers) || titleHelperRequest(req.Body)
+		// DSH has no identity family, so it never becomes a snapshot. Keep one
+		// read-only observation per caller so the management page can show what
+		// the harness actually sent.
+		if pending.Class == classDSH && validID(caller) {
+			observation := classObservation{
+				Class:        pending.Class,
+				CallerID:     caller,
+				KeyLabel:     boundedText(keyLabel(caller, req.Headers), 512),
+				UserAgent:    boundedText(singleHeader(req.Headers, "User-Agent"), 512),
+				Originator:   boundedText(singleHeader(req.Headers, "Originator"), 512),
+				SessionToken: boundedText(classSessionToken(req.Headers), 512),
+				StartedAt:    now,
+			}
+			observation.SessionID = normalizeSession(observation.SessionToken)
+			pending.ClassObs = &observation
+		}
+		e.pending[req.RequestID] = pending
 		return empty
 	}
 	if err := e.doc.Gatekeeper.check(family, req.Headers); err != nil {
@@ -300,6 +326,15 @@ func (e *engine) before(req pluginapi.RequestInterceptRequest) pluginapi.Request
 	return empty
 }
 
+// passThrough leaves the request untouched while stripping the hop-local
+// title-helper purpose tag, so the marker never reaches the upstream provider.
+func passThrough(h http.Header) pluginapi.RequestInterceptResponse {
+	if singleHeader(h, titleHelperPurposeHeader) == "" {
+		return pluginapi.RequestInterceptResponse{}
+	}
+	return pluginapi.RequestInterceptResponse{ClearHeaders: []string{titleHelperPurposeHeader}}
+}
+
 func (e *engine) after(req pluginapi.RequestInterceptRequest) pluginapi.RequestInterceptResponse {
 	e.mu.Lock()
 	pending, exists := e.pending[req.RequestID]
@@ -345,6 +380,13 @@ func (e *engine) after(req pluginapi.RequestInterceptRequest) pluginapi.RequestI
 		current.Context.ToFormat = boundedText(req.ToFormat, 64)
 		current.Context.Stream = req.Stream
 		current.Context.AppliedRecordID = pending.Applied[provider].Record.ID
+		if current.ClassObs != nil {
+			current.ClassObs.Provider = boundedText(provider, 512)
+			current.ClassObs.Model = boundedText(req.Model, 256)
+			current.ClassObs.ToFormat = boundedText(req.ToFormat, 64)
+			current.ClassObs.Attempts = current.Context.Attempts
+			current.ClassObs.AppliedRecordID = current.Context.AppliedRecordID
+		}
 		e.pending[req.RequestID] = current
 	}
 	e.mu.Unlock()
@@ -358,7 +400,7 @@ func (e *engine) after(req pluginapi.RequestInterceptRequest) pluginapi.RequestI
 		// Without an applied snapshot for this family there is nothing to inject,
 		// so a transient lookup failure must not reject model traffic.
 		if _, applied := pending.Applied[pending.Context.Family]; !applied {
-			return pluginapi.RequestInterceptResponse{}
+			return passThrough(req.Headers)
 		}
 		e.mu.Lock()
 		e.stats.Unresolved++
@@ -368,10 +410,10 @@ func (e *engine) after(req pluginapi.RequestInterceptRequest) pluginapi.RequestI
 	}
 	selected, exists := pending.Applied[provider]
 	if !exists {
-		return pluginapi.RequestInterceptResponse{}
+		return passThrough(req.Headers)
 	}
 	if provider == "claude" && (!pending.ClaudeFallback || !claudeMessagesFallback(req)) {
-		return pluginapi.RequestInterceptResponse{}
+		return passThrough(req.Headers)
 	}
 	e.mu.Lock()
 	e.lookupError = ""
@@ -385,6 +427,10 @@ func (e *engine) after(req pluginapi.RequestInterceptRequest) pluginapi.RequestI
 		}
 	}
 	response := pluginapi.RequestInterceptResponse{Headers: httpHeaders(headers), ClearHeaders: sortedKeys(headers)}
+	// The title-helper purpose tag is hop-local: classify locally, never forward.
+	if singleHeader(req.Headers, titleHelperPurposeHeader) != "" {
+		response.ClearHeaders = append(response.ClearHeaders, titleHelperPurposeHeader)
+	}
 	if provider == "codex" {
 		m, err := inspectMetadata(req.Headers, req.Body)
 		if err != nil {
@@ -392,10 +438,11 @@ func (e *engine) after(req pluginapi.RequestInterceptRequest) pluginapi.RequestI
 		}
 		ua := rewriteUserAgent(selected.Record, req.Headers)
 		user := "developer"
+		plan := pending.Class.identityPlan()
 		// Synthesized tui metadata includes one workspace path, so the credential
 		// user is needed even when the request itself carried no workspaces.
 		_, knownPlatform := rewriteRules[platformOf(ua)]
-		synthesizeWorkspace := exists && pending.Context.Family != "codex" && knownPlatform && codexFlavor(ua) == "tui"
+		synthesizeWorkspace := exists && !pending.TitleHelper && plan.Runtime == sourceDerive && knownPlatform && codexFlavor(ua) == "tui"
 		needsUser := exists && (synthesizeWorkspace || (m.header != nil && m.header.workspaces != nil && len(m.header.workspaces.members) > 0) || (m.bodyTurn != nil && m.bodyTurn.workspaces != nil && len(m.bodyTurn.workspaces.members) > 0))
 		if needsUser && !configKey && e.credential != nil && index != "" {
 			entry, err := e.credential(index)
@@ -409,15 +456,27 @@ func (e *engine) after(req pluginapi.RequestInterceptRequest) pluginapi.RequestI
 		// the applied installation ID plus identifiers and turn metadata derived
 		// from this request. Nothing here is persisted or read from the prompt.
 		var fill *codexFill
-		if exists && pending.Context.Family != "codex" {
-			fill = buildCodexFill(selected.Record, req, m, pending.Context, pending.Started, user)
+		if exists && !pending.TitleHelper && plan.fills() {
+			fill = buildCodexFill(plan, selected.Record, req, m, pending.Context, pending.Started, user)
 		}
-		h, updates, err := m.rewriteUpdatesWith(selected.Record.TurnMetadata, exists, fill, platformOf(ua), user)
-		if err != nil {
-			return rejectRequest(err)
+		var h http.Header
+		var updates map[string]json.RawMessage
+		if pending.TitleHelper {
+			// The title helper is not a conversation turn: official Codex sends
+			// only a thread_source marker, not the full identity members.
+			updates = titleMetadataUpdates(m)
+		} else {
+			h, updates, err = m.rewriteUpdatesWith(selected.Record.TurnMetadata, exists, fill, platformOf(ua), user)
+			if err != nil {
+				return rejectRequest(err)
+			}
 		}
-		timing := inspectTimezone(m.bodyRoot, req.SourceFormat)
-		timeUpdates, timeResult := timing.rewrite(selected.Record.Timezone, time.Now())
+		var timeUpdates map[string]json.RawMessage
+		var timeResult environmentTime
+		if !pending.TitleHelper {
+			timing := inspectTimezone(m.bodyRoot, req.SourceFormat)
+			timeUpdates, timeResult = timing.rewrite(selected.Record.Timezone, time.Now())
+		}
 		if len(timeUpdates) > 0 {
 			if updates == nil {
 				updates = map[string]json.RawMessage{}
@@ -468,6 +527,11 @@ func (e *engine) after(req pluginapi.RequestInterceptRequest) pluginapi.RequestI
 			p.Context.Rewrite = nil
 			if result.Workspaces > 0 || result.Sandbox != "" {
 				p.Context.Rewrite = &result
+			}
+			if p.ClassObs != nil {
+				if model := codexModel(req.Model, m.bodyRoot); model != "" {
+					p.ClassObs.Model = boundedText(model, 256)
+				}
 			}
 			e.pending[req.RequestID] = p
 			if observation, cached := e.derived.get(p.Context); cached && observationErr == nil && observation.Attempt == pending.Context.Attempts {
@@ -560,6 +624,15 @@ func (e *engine) complete(req pluginapi.RequestCompletion) {
 		observation.CompletedAt = time.Now().UTC()
 	}
 	observation.Outcome = string(req.Outcome)
+	if pending.ClassObs != nil && pending.StoreEpoch == e.storeEpoch {
+		row := *pending.ClassObs
+		row.CompletedAt = observation.CompletedAt
+		row.Outcome = observation.Outcome
+		if row.Attempts == 0 {
+			row.Attempts = observation.Attempts
+		}
+		e.storeClassObservation(row)
+	}
 	// Replay stays within one store epoch so a data_path switch or disable takes
 	// effect for retries instead of reusing the old frozen configuration.
 	if pending.SocketSession != "" && pending.PinnedAuth != "" && !pending.Replayed && req.Outcome == pluginapi.RequestCompletionFailed {
@@ -609,6 +682,16 @@ func (e *engine) expire() {
 			e.derived.remove(req.Context)
 			delete(e.pending, id)
 		}
+	}
+	changed := false
+	for key, item := range e.doc.Classes {
+		if item.StartedAt.Before(deadline) {
+			delete(e.doc.Classes, key)
+			changed = true
+		}
+	}
+	if changed {
+		e.generation++
 	}
 }
 
@@ -775,7 +858,7 @@ func freezeSnapshots(in map[string]snapshot) map[string]snapshot {
 	return out
 }
 func cloneDocument(d document) document {
-	out := document{Format: d.Format, Version: d.Version, Records: make(map[string]record, len(d.Records)), Applied: cloneSnapshots(d.Applied), Latest: make(map[string]requestContext, len(d.Latest))}
+	out := document{Format: d.Format, Version: d.Version, Records: make(map[string]record, len(d.Records)), Applied: cloneSnapshots(d.Applied), Latest: make(map[string]requestContext, len(d.Latest)), Classes: make(map[string]classObservation, len(d.Classes))}
 	out.Gatekeeper = d.Gatekeeper
 	out.Recovery = cloneChanges(d.Recovery)
 	for k, r := range d.Records {
@@ -783,6 +866,9 @@ func cloneDocument(d document) document {
 	}
 	for k, r := range d.Latest {
 		out.Latest[k] = cloneRequestContext(r)
+	}
+	for k, r := range d.Classes {
+		out.Classes[k] = r
 	}
 	return out
 }

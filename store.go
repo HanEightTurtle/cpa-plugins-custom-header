@@ -79,6 +79,17 @@ func decodeDocument(raw []byte) (document, error) {
 	if d.Latest == nil {
 		d.Latest = make(map[string]requestContext)
 	}
+	if d.Classes == nil {
+		d.Classes = make(map[string]classObservation)
+	}
+	if len(d.Classes) > maxRecords {
+		return document{}, errors.New("class observations exceed the size limit")
+	}
+	for key, item := range d.Classes {
+		if err := validateClassObservation(key, item); err != nil {
+			return document{}, err
+		}
+	}
 	for id, r := range d.Records {
 		if id != r.ID {
 			return document{}, errors.New("invalid record key")

@@ -55,6 +55,7 @@ func managementRegistration() any {
 type statusDocument struct {
 	EditableFields   map[string]fieldPolicy `json:"editable_fields"`
 	Applied          map[string]snapshot    `json:"applied"`
+	Classes          []classObservation     `json:"classes,omitempty"`
 	Stats            counters               `json:"stats"`
 	PendingRequests  int                    `json:"pending_requests"`
 	RecordCount      int                    `json:"record_count"`
@@ -97,6 +98,7 @@ func (e *engine) management(req pluginapi.ManagementRequest) pluginapi.Managemen
 		}
 		e.mu.Lock()
 		status := statusDocument{Applied: cloneSnapshots(e.doc.Applied), Stats: e.stats, PendingRequests: len(e.pending), RecordCount: len(e.doc.Records), DataPath: e.cfg.DataPath, Unsaved: e.saved != e.generation, LastError: e.lastError, LookupError: e.lookupError, DataVersion: e.doc.Version}
+		status.Classes = sortedClassObservations(e.doc.Classes)
 		status.Gatekeeper = e.doc.Gatekeeper
 		status.RecoveryRequired = len(e.doc.Recovery) > 0
 		status.EditableFields = map[string]fieldPolicy{}

@@ -73,7 +73,7 @@ func familyOf(headers http.Header) string {
 	claude := strings.HasPrefix(ua, "claude-cli/") || strings.HasPrefix(ua, "claude-code/")
 	// HAPI replaces both Codex identity fields with its own product name.
 	codex := strings.HasPrefix(origin, "codex_") || origin == "codex desktop" || origin == "hapi"
-	for _, prefix := range []string{"codex_cli_rs/", "codex_vscode/", "codex_desktop/", "codex-tui/", "codex-exec/", "codex-cli/", "codex-desktop/", "codex desktop/", "hapi/"} {
+	for _, prefix := range []string{"codex_cli_rs/", "codex_vscode/", "codex_desktop/", "codex-tui/", "codex_exec/", "codex-exec/", "codex-cli/", "codex-desktop/", "codex desktop/", "codex_atlas/", "codex_chatgpt_desktop/", "hapi/"} {
 		codex = codex || strings.HasPrefix(ua, prefix)
 	}
 	if claude && !codex {

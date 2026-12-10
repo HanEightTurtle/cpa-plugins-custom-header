@@ -500,6 +500,7 @@ func TestRequestCallbacksValidateBodiesWithoutSessionCache(t *testing.T) {
 func testFill() *codexFill {
 	start := time.UnixMilli(1796888798710).UTC()
 	fill := &codexFill{
+		Plan:         classDSH.identityPlan(),
 		Installation: "stable-install",
 		Session:      "e8a5f10e-c6f5-4195-8463-eb169bef93fd",
 		Flavor:       "tui",
@@ -670,7 +671,7 @@ func TestCodexFillFollowsSnapshotFlavorAndPlatform(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		fill := buildCodexFill(record, req, m, requestContext{CallerID: "caller"}, time.UnixMilli(1796888798710), "developer")
+		fill := buildCodexFill(classDSH.identityPlan(), record, req, m, requestContext{CallerID: "caller"}, time.UnixMilli(1796888798710), "developer")
 		if fill == nil {
 			t.Fatal("fill not built")
 		}
@@ -712,7 +713,7 @@ func TestCodexFillUsesInboundThreadID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fill := buildCodexFill(record, req, m, requestContext{CallerID: "caller"}, time.UnixMilli(1796888798710), "developer")
+	fill := buildCodexFill(classDSH.identityPlan(), record, req, m, requestContext{CallerID: "caller"}, time.UnixMilli(1796888798710), "developer")
 	if fill == nil || fill.Session != "e8a5f10e-c6f5-4195-8463-eb169bef93fd" {
 		t.Fatalf("inbound Thread-Id not used: %+v", fill)
 	}

@@ -28,6 +28,9 @@ type fillMember struct {
 // codexFill describes the stable Codex identity members synthesized for a
 // caller that is not already recognised as Codex but is routed to Codex.
 type codexFill struct {
+	// Plan decides which member groups this fill emits. Official callers never
+	// receive a fill, so they never reach the filters below.
+	Plan          identityPlan
 	Installation  string
 	Session       string
 	Flavor        string
@@ -45,68 +48,104 @@ func (f *codexFill) windowID() string { return f.Session + ":" + strconv.Itoa(f.
 
 // turnMembers returns the members of X-Codex-Turn-Metadata in the order the
 // observed official clients emit them. Optional values are omitted rather than
-// sent empty.
+// sent empty. The plan filters group by group, but the surviving members keep
+// the official order for every plan.
 func (f *codexFill) turnMembers() []fillMember {
-	members := []fillMember{
-		{"installation_id", jsonString(f.Installation)},
-		{"session_id", jsonString(f.Session)},
-		{"thread_id", jsonString(f.Session)},
-		{"agent_name", jsonString("/root")},
-		{"turn_id", jsonString(f.TurnID)},
-		{"window_id", jsonString(f.windowID())},
-		{"window_number", json.RawMessage(strconv.Itoa(f.Window))},
-		{"context_window_id", jsonString(f.ContextWindow)},
-		{"request_kind", jsonString("turn")},
-		{"history_initialization", jsonString("new")},
-		{"root_turn_id", jsonString(f.TurnID)},
-	}
-	if f.Flavor != "hapi" {
-		members = append(members, fillMember{"thread_source", jsonString("user")})
-	}
-	trigger := map[string]string{"tui": "user", "hapi": "queue", "desktop": "composer"}[f.Flavor]
-	members = append(members,
-		fillMember{"turn_trigger", jsonString(trigger)},
-		// A caller that is not Codex itself is not sandboxed by Codex, so the
-		// truthful pair is "none" plus full access.
-		fillMember{"sandbox", jsonString("none")},
-		fillMember{"sandbox_mode", jsonString("danger-full-access")},
-		fillMember{"auto_review_enabled", codexRawFalse},
-		fillMember{"node_repl_auto_review_required", codexRawTrue},
-		fillMember{"node_repl_disabled", codexRawFalse},
-	)
-	if f.Workspace != "" {
-		workspaces, _ := json.Marshal(map[string]any{f.Workspace: map[string]any{"has_changes": false}})
-		members = append(members, fillMember{"workspaces", workspaces})
-	}
-	members = append(members, fillMember{"turn_started_at_unix_ms", json.RawMessage(strconv.FormatInt(f.StartedAt.UnixMilli(), 10))})
-	if f.Flavor == "desktop" {
-		members = append(members, fillMember{"analytics_enabled", codexRawTrue})
-	} else {
-		members = append(members, fillMember{"analytics_enabled", codexRawFalse})
-	}
-	if f.Model != "" {
-		members = append(members, fillMember{"model", jsonString(f.Model)})
-	}
-	if f.Effort != "" {
-		members = append(members, fillMember{"reasoning_effort", jsonString(f.Effort)})
-	}
-	switch f.Flavor {
-	case "desktop":
+	identity := f.Plan.Identity == sourceDerive
+	runtime := f.Plan.Runtime == sourceDerive
+	timing := f.Plan.Timing == sourceDerive
+	model := f.Plan.Model == sourceDerive
+
+	members := make([]fillMember, 0, 24)
+	if identity {
 		members = append(members,
-			fillMember{"client_type", jsonString("desktop_app")},
-			fillMember{"in_space", codexRawFalse},
-			fillMember{"source", jsonString("codex")},
-			fillMember{"workspace_kind", jsonString("project")},
+			fillMember{"installation_id", jsonString(f.Installation)},
+			fillMember{"session_id", jsonString(f.Session)},
+			fillMember{"thread_id", jsonString(f.Session)},
 		)
-	case "tui":
-		members = append(members, fillMember{"workspace_kind", jsonString("projectless")})
+	}
+	if runtime {
+		members = append(members, fillMember{"agent_name", jsonString("/root")})
+	}
+	if identity {
+		members = append(members,
+			fillMember{"turn_id", jsonString(f.TurnID)},
+			fillMember{"window_id", jsonString(f.windowID())},
+			fillMember{"window_number", json.RawMessage(strconv.Itoa(f.Window))},
+			fillMember{"context_window_id", jsonString(f.ContextWindow)},
+		)
+	}
+	if runtime {
+		members = append(members,
+			fillMember{"request_kind", jsonString("turn")},
+			fillMember{"history_initialization", jsonString("new")},
+		)
+	}
+	if identity {
+		members = append(members, fillMember{"root_turn_id", jsonString(f.TurnID)})
+	}
+	if runtime {
+		if f.Flavor != "hapi" {
+			members = append(members, fillMember{"thread_source", jsonString("user")})
+		}
+		trigger := map[string]string{"tui": "user", "hapi": "queue", "desktop": "composer"}[f.Flavor]
+		members = append(members,
+			fillMember{"turn_trigger", jsonString(trigger)},
+			// A caller that is not Codex itself is not sandboxed by Codex, so the
+			// truthful pair is "none" plus full access.
+			fillMember{"sandbox", jsonString("none")},
+			fillMember{"sandbox_mode", jsonString("danger-full-access")},
+			fillMember{"auto_review_enabled", codexRawFalse},
+			fillMember{"node_repl_auto_review_required", codexRawTrue},
+			fillMember{"node_repl_disabled", codexRawFalse},
+		)
+		if f.Workspace != "" {
+			workspaces, _ := json.Marshal(map[string]any{f.Workspace: map[string]any{"has_changes": false}})
+			members = append(members, fillMember{"workspaces", workspaces})
+		}
+	}
+	if timing {
+		members = append(members, fillMember{"turn_started_at_unix_ms", json.RawMessage(strconv.FormatInt(f.StartedAt.UnixMilli(), 10))})
+	}
+	if runtime {
+		if f.Flavor == "desktop" {
+			members = append(members, fillMember{"analytics_enabled", codexRawTrue})
+		} else {
+			members = append(members, fillMember{"analytics_enabled", codexRawFalse})
+		}
+	}
+	if model {
+		if f.Model != "" {
+			members = append(members, fillMember{"model", jsonString(f.Model)})
+		}
+		if f.Effort != "" {
+			members = append(members, fillMember{"reasoning_effort", jsonString(f.Effort)})
+		}
+	}
+	if runtime {
+		switch f.Flavor {
+		case "desktop":
+			members = append(members,
+				fillMember{"client_type", jsonString("desktop_app")},
+				fillMember{"in_space", codexRawFalse},
+				fillMember{"source", jsonString("codex")},
+				fillMember{"workspace_kind", jsonString("project")},
+			)
+		case "tui":
+			members = append(members, fillMember{"workspace_kind", jsonString("projectless")})
+		}
 	}
 	return members
 }
 
 // clientMembers mirrors the turn identity into client_metadata. The embedded
-// turn string must equal the header value byte for byte.
+// turn string must equal the header value byte for byte. The body container is
+// all-or-nothing: a plan either creates it with every derived member or keeps
+// the caller's body untouched.
 func (f *codexFill) clientMembers(turn string) []fillMember {
+	if !f.Plan.BodyClientMetadata {
+		return nil
+	}
 	return []fillMember{
 		{"root_turn_id", jsonString(f.TurnID)},
 		{"session_id", jsonString(f.Session)},
@@ -122,6 +161,9 @@ func (f *codexFill) clientMembers(turn string) []fillMember {
 // metadata. Responses-Lite flags are only emitted when the payload already uses
 // that protocol, because CPA switches behaviour on them.
 func (f *codexFill) headers() map[string]string {
+	if !f.Plan.CompanionHeaders {
+		return nil
+	}
 	out := map[string]string{
 		"Thread-Id":         f.Session,
 		"X-Codex-Window-Id": f.windowID(),
@@ -329,42 +371,21 @@ func codexFlavor(ua string) string {
 
 // buildCodexFill derives every synthesized value from data the request already
 // carries plus the applied snapshot. It never reads prompt content.
-func buildCodexFill(record record, req pluginapi.RequestInterceptRequest, m metadataInput, context requestContext, started time.Time, user string) *codexFill {
+func buildCodexFill(plan identityPlan, record record, req pluginapi.RequestInterceptRequest, m metadataInput, context requestContext, started time.Time, user string) *codexFill {
+	if !plan.fills() {
+		return nil
+	}
 	installation := strings.TrimSpace(record.TurnMetadata["installation_id"])
 	if installation == "" {
 		return nil
 	}
-	session := normalizeSession(singleHeader(req.Headers, "Session-Id"))
-	if session == "" {
-		session = normalizeSession(promptCacheKey(m.bodyRoot))
-	}
-	if session == "" {
-		session = normalizeSession(singleHeader(req.Headers, "Thread-Id"))
-	}
-	if session == "" {
-		session = normalizeSession(singleHeader(req.Headers, "X-Client-Request-Id"))
-	}
-	if session == "" {
-		// The caller scope is available even when the client is not recognised, so
-		// a request without any session token still gets a stable identifier.
-		scope := strings.TrimSpace(req.CallerScope)
-		if scope == "" {
-			if value, ok := req.Metadata["caller_scope"].(string); ok {
-				scope = strings.TrimSpace(value)
-			}
-		}
-		if scope == "" {
-			scope = context.CallerID
-		}
-		if scope != "" {
-			session = uuidV5("caller\x00" + scope)
-		}
-	}
+	session := plan.Session.derive(req, m, context)
 	if session == "" {
 		return nil
 	}
 	ua := rewriteUserAgent(record, req.Headers)
 	fill := &codexFill{
+		Plan:         plan,
 		Installation: installation,
 		Session:      session,
 		Flavor:       codexFlavor(ua),
