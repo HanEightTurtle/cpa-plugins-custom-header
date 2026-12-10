@@ -1,0 +1,10 @@
+plugins:
+  enabled: true
+  dir: "plugins"
+  configs:
+    custom-header:
+      enabled: true
+      priority: 100
+      data_path: "/CLIProxyAPI/data/custom-header.json"
+      # 可省略；CPA 容器内监听地址与默认值不同时才需修改。
+      management_base_url: "http://127.0.0.1:8317"

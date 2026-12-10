@@ -1,0 +1,7 @@
+/bin/
+/temp/
+/.codegraph/
+/coverage.out
+*.test
+custom-header.json
+/cliproxyapi-custom-header
