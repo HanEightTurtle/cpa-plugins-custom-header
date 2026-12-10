@@ -18,7 +18,7 @@ CPA 升级后，包括跨大版本更新，插件继续尝试使用现有规则�
 make check
 make build
 # 发布构建可写入插件元数据中的仓库地址
-make build PLUGIN_REPOSITORY="https://github.com/<owner>/cpa-plugins-custom-header"
+make build PLUGIN_REPOSITORY="https://github.com/HanEightTurtle/cpa-plugins-custom-header"
 ```
 
 Linux 产物为 `bin/custom-header.so`，其他平台按 Makefile 生成 `.dylib` 或 `.dll`。当前联调平台为 Linux amd64。

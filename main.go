@@ -54,8 +54,9 @@ const pluginVersion = "1.4.0"
 // silently raise the minimum host contract.
 const pluginSchemaVersion uint32 = 12
 
-// Placeholder required by CPA metadata validation. Replace it at build time
-// with -ldflags '-X main.pluginRepository=…' (or make PLUGIN_REPOSITORY=…).
+// Default release repository shown in the CPA plugin metadata. Forks can
+// override it at build time with -ldflags '-X main.pluginRepository=…'
+// (or make PLUGIN_REPOSITORY=…).
 var pluginRepository = "https://github.com/HanEightTurtle/cpa-plugins-custom-header"
 
 var runtimeState struct {
