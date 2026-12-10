@@ -96,6 +96,8 @@ make install PLUGIN_DIR="/path/to/CPA/plugins/linux/amd64"
 
 `client_metadata` 同时补齐 `root_turn_id`、`session_id`、`thread_id`、`turn_id`、`x-codex-installation-id`、`x-codex-turn-metadata`、`x-codex-window-id`，其中内嵌的轮次 JSON 与 `X-Codex-Turn-Metadata` 逐字节一致。`Thread-Id` 与 `X-Codex-Window-Id` 请求头仅在入站不存在时补充，已存在的客户端值优先。
 
+DSH 调用方可选安装配套的 DSH 插件 [dsh-plugin-plain-session-id](https://github.com/HanEightTurtle/dsh-plugin-plain-session-id)：它在适配器层把发给提供方的会话 ID 去掉同样的前缀，使 `prompt_cache_key` 本身即为裸 UUID。不安装时插件仍按上表归一化，行为不变；两者没有版本依赖。
+
 不补的字段：`Version` 与 `X-Codex-Turn-State` 在官方客户端实测流量中从未出现，补上反而失真；`X-Openai-Internal-Codex-Responses-Lite` 与两条 `X-Codex-Exclude*` 只在正文本身已是 Responses-Lite 形态（`input` 含 `additional_tools`、无顶层 `tools`）时补充，因为 CPA 会依据该头切换工具与并行调用行为。Chat 与 Claude 正文由 CPA 在钩子之后转换为 Responses，因此这两类请求只补请求头，不创建正文 `client_metadata`。
 
 ## 原生配置与请求改写
