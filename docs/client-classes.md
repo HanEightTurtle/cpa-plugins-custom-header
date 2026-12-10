@@ -14,7 +14,7 @@
 
 非目标（自用标准，刻意不做）：
 
-- 不引入 hop-local 提示头，不按 API key 绑定类别，不做 UA 防伪；
+- 不引入用于调用方分类的 hop-local 提示头（标题辅助请求的 `X-Dsh-Request-Purpose` 仅用于区分辅助调用，不参与分类）；不按 API key 绑定类别，不做 UA 防伪；
 - 不按类别拆分应用身份，`Applied` 仍按渠道（`claude` / `codex`）唯一；
 - 不在 CPA 侧推断 DSH 的子代理树或根会话；
 - 不改变现有 Codex/Claude 身份应用与原生配置写入的语义。
