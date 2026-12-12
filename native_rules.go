@@ -292,7 +292,7 @@ func (s ruleScope) claude(name string, headers map[string]string) (headerValue, 
 	if name == "User-Agent" && cloak && final.State == "value" {
 		entrypoint := s.cloakEntrypoint(attrs)
 		if entrypoint != "" && claudeUAEntrypoint(final.Value) != entrypoint {
-			final = unknown("CPA 8.1.20 配置了 cloak 入口点 " + entrypoint + "，会改写伪装请求的 User-Agent；需要确认请求是否被判定为原生客户端。")
+			final = unknown("CPA " + ruleVersion + " 配置了 cloak 入口点 " + entrypoint + "，会改写伪装请求的 User-Agent；需要确认请求是否被判定为原生客户端。")
 		}
 	}
 	if override, ok := s.override(name); ok {
@@ -301,7 +301,7 @@ func (s ruleScope) claude(name string, headers map[string]string) (headerValue, 
 	return native, final
 }
 
-// cloakEntrypoint resolves the 8.1.20 cloak entrypoint with the same
+// cloakEntrypoint resolves the baseline cloak entrypoint with the same
 // per-credential-over-global precedence CPA applies.
 func (s ruleScope) cloakEntrypoint(attrs map[string]any) string {
 	for _, entrypoint := range []string{textAt(s.entry, "cloak", "entrypoint"), textAt(attrs, "cloak_entrypoint"), textAt(s.settings(), "cloak", "entrypoint")} {

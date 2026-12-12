@@ -2,7 +2,7 @@ package main
 
 // Parameter snapshot from official CPA. Updating these defaults does not change
 // minimumCPAVersion or restrict which newer host versions may use the plugin.
-const ruleVersion = "8.1.20"
+const ruleVersion = "8.1.22"
 const codexDefaultUA = "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
 const codexDefaultOriginator = "codex-tui"
 

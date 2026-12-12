@@ -14,6 +14,7 @@ func TestCPAVersionBaseline(t *testing.T) {
 		{ruleVersion, false, ""},
 		{"v" + ruleVersion, false, ""},
 		{" v" + ruleVersion + "+build.1 ", false, ""},
+		{minimumCPAVersion, true, ""},
 		{"8.1.21", true, ""},
 		{"8.99.0", true, ""},
 		{"v9.0.0", true, ""},

@@ -11,7 +11,7 @@ import (
 )
 
 func TestLifecycleRequiresCurrentHostSchema(t *testing.T) {
-	for _, hostSchema := range []uint32{1, 5, 6, 10, 11, 12} {
+	for _, hostSchema := range []uint32{1, 5, 6, 10, 11, 12, 13} {
 		t.Run(fmt.Sprint(hostSchema), func(t *testing.T) {
 			t.Cleanup(cliproxyPluginShutdown)
 			configYAML := []byte(fmt.Sprintf("data_path: %q\n", filepath.Join(t.TempDir(), "records.json")))

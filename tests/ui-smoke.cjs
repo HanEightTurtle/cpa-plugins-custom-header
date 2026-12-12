@@ -257,8 +257,8 @@ catch { playwright = require('/usr/local/lib/node_modules/@playwright/mcp/node_m
     // Advisory version notices remain visible without blocking editing/applying.
     await page.locator('#detail .configuration-comparison').waitFor();
     const originalVersionWarnings = await page.locator('#detail .version-warning').allTextContents();
-    const versionWarning = '当前 CPA 为 v9.0.0；插件继续使用基于 v8.1.20 的内置参数与规则。';
-    const logWarning = '此日志来自 CPA v9.0.0；沿用基于 v8.1.20 的日志解析规则。';
+    const versionWarning = '当前 CPA 为 v9.0.0；插件继续使用基于 v8.1.22 的内置参数与规则。';
+    const logWarning = '此日志来自 CPA v9.0.0；沿用基于 v8.1.22 的日志解析规则。';
     await page.evaluate(({ versionWarning, logWarning }) => {
       const api = window.customHeaderAPI;
       window.customHeaderAPI = async (path, payload) => {
