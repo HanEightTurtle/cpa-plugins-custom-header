@@ -8,9 +8,9 @@
 
 ## 构建与配置
 
-最低兼容基线仍为官方 **CPA v8.1.20**；Go SDK 与当前内置参数／规则来源已更新为 **v8.1.22**。需要支持动态库插件的 CPA、Go 1.26.10+ 和 C 编译器（CGO）。插件按最低宿主协议注册 schema 12，不再兼容更旧的宿主 schema；v8.1.22 的 schema 13 向后兼容 schema 12，新增的按需省略请求体能力未被启用，请求拦截仍接收完整正文。
+最低兼容基线仍为官方 **CPA v8.1.20**；当前内置参数／规则来源已更新为 **v8.1.25**。需要支持动态库插件的 CPA、Go 1.26.10+ 和 C 编译器（CGO）。插件按最低宿主协议注册 schema 12，不再兼容更旧的宿主 schema；v8.1.25 的 schema 13 向后兼容 schema 12，新增的按需省略请求体能力未被启用，请求拦截仍接收完整正文。Go SDK 依赖保持 `v8.1.22`：插件只使用 `sdk/pluginabi` 与 `sdk/pluginapi`（ABI 类型定义），这两个包在 v8.1.22 与 v8.1.25 之间逐字节相同，因此该固定版本已提供 v8.1.25 的宿主协议表面。
 
-已对照 v8.1.22 复核：Claude／Codex 内置指纹默认值未变化；v8.1.21 新增的 schema 13、`caller-system-as-reminder` 与 Meta 连接池配置不改变插件管理的请求头字段或 schema 12 契约。v8.1.22 的 Claude 缓存作用域及 OpenCode 子会话日期固定修复只影响 CPA 的正文处理，插件继续按请求观测和发送前日志展示结果。
+已对照 v8.1.25 复核：Claude／Codex 内置指纹默认值、`header-defaults` 字段与 `disable-codex-cloaking` 行为均未变化；schema 仍为 13，`/v8/management/config` 的 ETag／`X-CPA-VERSION` 与请求日志格式未变。v8.1.23 的 Codex persistent／ultra 模式只影响模型能力与思考档位；v8.1.24 新增的凭证项 `http-to-websockets` 已纳入预览的传输判断（普通 HTTP 请求可能改经上游 WebSocket 传输，`beta-features` 默认值随之可能在握手时生效），凭证选项改由共享包投影但属性名不变；v8.1.25 保留凭证文件显式声明的 `auth_kind`，插件据此区分“配置文件 API-key”和“文件凭证 API-key”，两者都不再使用 OAuth `header-defaults`；同版本的 Claude 上游 gzip 压缩（`upstream-request-compression`）在发送边界压缩副本请求体，发送前日志与插件正文改写仍按未压缩正文处理。v8.1.25 宣布内置 `/v0/management` 将于 2027-01-01 退役，插件自定义管理路由与资源路径不受影响；插件读取 CPA 数据仍使用 `/v8/management`。
 
 CPA 升级后，包括跨大版本更新，插件继续尝试使用现有规则；版本与内置参数来源不同时仅提示，预览、应用／停用／恢复和发送前日志解析不因版本号不同而被拒绝。接口、配置结构或日志格式实际不兼容时仍正常报错。缺失、无法解析或低于最低兼容基线的版本不能用于这些操作。
 
@@ -113,7 +113,7 @@ DSH 调用方可选安装配套的 DSH 插件 [dsh-plugin-plain-session-id](http
 | Claude UA、Package-Version、Runtime-Version、OS、Arch、Timeout | `upstream.claude.header-defaults`；普通 Messages 可由 after 补充 |
 | Claude 其他可编辑 `X-Stainless-*` | 普通 Messages 可由 after 补充 |
 | Claude `Anthropic-Beta`、`X-Stainless-Async` | 由 CPA 按请求处理，仅在可关联的发送前日志中展示 |
-| Codex UA、Beta | `oauth.providers.codex.header-defaults` 仅作用于 OAuth；API-key UA 由 after 补充，Beta 在所有请求中保留 after 补充 |
+| Codex UA、Beta | `oauth.providers.codex.header-defaults` 仅作用于 OAuth；API-key UA 由 after 补充，Beta 在所有请求中保留 after 补充。文件凭证显式声明 `auth_kind: apikey`（v8.1.25 起由 CPA 保留）时按 API-key 处理，不使用 OAuth 默认值 |
 | Codex 其他完整头 | after 补充当前请求 |
 | Codex 元数据 | after 中局部改写 Header 及请求正文根对象 `client_metadata`；未识别为 Codex 的调用方补齐缺失的稳定 `installation_id` 容器 |
 
@@ -123,11 +123,11 @@ CPA 将 `X-App: cli` 和 `cli-bg` 视为 Claude 原生客户端信号。依赖�
 
 `upstream.claude.header-defaults.native-entrypoints` 用于扩展原生客户端识别入口，由 CPA 管理；插件保留该配置，不将它作为请求指纹编辑项。`timezone`、`inject-diagnostics`、`client-request-id` 等 Claude 行为配置也不属于快照字段。会话、轮次、路由、窗口和请求 ID 继续由 CPA／客户端管理，不加入可跨请求复用的身份快照。
 
-`disable-codex-cloaking` 在当前基线 [v8.1.22 源码](https://raw.githubusercontent.com/router-for-me/CLIProxyAPI/v8.1.22/internal/runtime/executor/codex_executor_request.go)中仍有效：默认情况下，CPA 会在凭证自定义头之后把 UA／Originator 写回内置值。插件应用完整 Codex 身份时，将 CPA 全局及配置中已有 API-key 的相应开关设为 `true`，清空或停用时恢复原值。未应用快照时沿用 CPA 当前配置，不自动改变伪装开关。
+`disable-codex-cloaking` 在当前基线 [v8.1.25 源码](https://raw.githubusercontent.com/router-for-me/CLIProxyAPI/v8.1.25/internal/runtime/executor/codex_executor_request.go)中仍有效：默认情况下，CPA 会在凭证自定义头之后把 UA／Originator 写回内置值。插件应用完整 Codex 身份时，将 CPA 全局及配置中已有 API-key 的相应开关设为 `true`，清空或停用时恢复原值。未应用快照时沿用 CPA 当前配置，不自动改变伪装开关。
 
 正常应用仅写 CPA 原生配置，不修改任何 API-key 或认证文件的 `headers`，也不枚举或保存认证文件。凭证自定义头由用户维护，并按 CPA 的优先级参与最终结果，可能覆盖当前快照的请求头。OAuth UA 使用原生默认项，API-key UA 和 Codex Beta 保留 after 补充，覆盖应用后新增的凭证。模型级 `override_header`、SIWC、凭证独立 cloaking 设置、Claude 缓存指纹等后续逻辑仍可能改变结果，插件没有最终出站钩子。
 
-应用、切换、停用使用 ETag / If-Match 更新 CPA 配置，只持久化受控叶字段的原值和写入值。外部修改受控字段时返回冲突，不覆盖外部值；中途失败尝试补偿回滚。操作日志在外部写入前落盘，崩溃后或回滚失败时拒绝新请求，直到恢复完成。认证文件只读：仅在选择凭证的请求需要工作区用户名或预览需要凭证覆盖时读取当前凭证，不枚举、不保存、不写回。
+应用、切换、停用使用 ETag / If-Match 更新 CPA 配置，只持久化受控叶字段的原值和写入值。外部修改受控字段时返回冲突，不覆盖外部值；中途失败尝试补偿回滚。操作日志在外部写入前落盘，崩溃后或回滚失败时拒绝新请求，直到恢复完成。认证文件只读：仅在选择凭证的请求需要工作区用户名或预览需要凭证覆盖时读取当前凭证，不枚举、不保存、不写回。预览还会通过运行时回调读取所选文件凭证的 OAuth／API-key 类别（不读凭证文件），据此决定是否套用 OAuth `header-defaults`；宿主未给出类别或读取失败时显示无法确定，不按 OAuth 猜测；提供者与请求不一致时不再使用该凭证的采集值和头配置做预测。
 
 Codex 的 `client_metadata.x-codex-turn-metadata` 必须是 **JSON 字符串**；`client_metadata.x-codex-installation-id` 是安装 ID 镜像。Header、正文两处受控值或镜像冲突时拒绝；应用时直接使用所选安装 ID。只局部替换受控 JSON 片段，其他正文、数值表示和未知元数据保持原样。
 
@@ -179,7 +179,7 @@ Codex 的派生字段在“随 User-Agent 变化的字段”中显示最近请�
 
 应用预测包括可读取的公共/OAuth 默认值、按 `auth_index` 匹配的 API-key 配置、所选文件凭证配置、Codex 自动伪装和模型 `override_header`；这些覆盖不进入原生值列。配置和凭证原文仅在当前预览调用中使用，不返回页面或保存到数据文件。
 
-Claude 预测遵循 CPA 8.1.22 的规则：已确认的原生客户端可保留通过校验的较新 Stainless 软件版本；`never` 模式下跳过设备缓存固定，并使用配置基线校验请求头，同时允许合理的较新软件版本，不满足要求或缺失时采用配置默认值。插件只保留有限请求特征，不能凭 `X-App` 确认完整原生客户端身份，因此这些分支显示“无法确定”，而不是把内置值当作实际结果；凭证显式头仍参与后续覆盖。
+Claude 预测遵循 CPA 8.1.25 的规则：已确认的原生客户端可保留通过校验的较新 Stainless 软件版本；`never` 模式下跳过设备缓存固定，并使用配置基线校验请求头，同时允许合理的较新软件版本，不满足要求或缺失时采用配置默认值。插件只保留有限请求特征，不能凭 `X-App` 确认完整原生客户端身份，因此这些分支显示“无法确定”，而不是把内置值当作实际结果；凭证显式头仍参与后续覆盖。
 
 以下情况不会伪造确定结果：
 
@@ -189,7 +189,7 @@ Claude 预测遵循 CPA 8.1.22 的规则：已确认的原生客户端可保留�
 
 日志参考通过钩子中的请求 ID 请求 CPA 日志接口，并校验入站特征投影、时间、重试顺序和最后一次上游凭证。正文按 JSON 边界读取，仅提取 Codex 声明的元数据投影，不将正文中的章节标记当成请求头。不保存完整日志、请求正文、凭证 token、明文 key、Cookie 或会话头。自动规则结果另显示最近请求的系统、工作区数量以及 sandbox 摘要，不保留工作区路径。
 
-当前参考解析规则已对照官方 v8.1.22 的普通 HTTP 和 SSE 请求日志验证。8.1.22 之后的 CPA 日志继续按这些规则解析，通过结构和请求关联校验后提供参考，并独立提示日志的版本及解析规则来源；日志版本取自该日志，不用当前 CPA 版本代替。WebSocket 会话日志无法可靠关联每一次模型调用与握手时，明确显示无法取得参考；已有连接不会因快照改变重新握手。日志未开启、已清理、尚未落盘、格式不支持或关联失败时，也显示缺失原因，不用更早请求冒充“上次”。插件不会自动开启请求日志。
+当前参考解析规则已对照官方 v8.1.25 的普通 HTTP 和 SSE 请求日志验证。8.1.25 之后的 CPA 日志继续按这些规则解析，通过结构和请求关联校验后提供参考，并独立提示日志的版本及解析规则来源；日志版本取自该日志，不用当前 CPA 版本代替。WebSocket 会话日志无法可靠关联每一次模型调用与握手时，明确显示无法取得参考；已有连接不会因快照改变重新握手。日志未开启、已清理、尚未落盘、格式不支持或关联失败时，也显示缺失原因，不用更早请求冒充“上次”。插件不会自动开启请求日志。
 
 上次请求可能使用另一组客户端头或另一份启用快照，页面会标明。日志参考独立于当前推导值，也不等同于网络抓包。
 
@@ -261,11 +261,19 @@ UI_SMOKE=1 make integration CPA_BIN=/path/to/official/CLIProxyAPI
 
 集成测试在临时目录启动官方 CPA，使用假 key 和本地模拟上游，不操作现有服务。覆盖原生配置保存与恢复、Claude Stainless/Beta、Codex HTTP/SSE 元数据同步、版本拒绝、日志参考和时区改写。流生命周期回归覆盖多轮 WS、429 换凭证重放、断连、SSE 重试及日志关联、静态 executor 和在途热切库。单元测试另覆盖未知元数据原样透传、旧观测清理、四字段组合校验、JSON 字节保真、路径消歧、快照隐私、SemVer、ETag 冲突、部分失败回滚、崩溃恢复，以及旧数据格式拒绝。
 
-兼容性回归已使用官方 v8.1.22，验证凭证自定义头在 HTTP/SSE/WS 中的优先级、配置生命周期不修改凭证头、应用后新增 API-key 的 UA/Beta 补充，以及 Claude 软件版本与预览结果。另验证 Claude `never` 模式下的配置基线回退、较新软件版本保留及设备缓存绕过，`cli` 与 `cli-bg` 请求及预览边界，以及 `sdk-cli` cloak 入口点对 User-Agent 的实际改写和预览 `unknown`。单元测试覆盖 schema 12 宿主注册／重配置、schema 13 宿主兼容和旧宿主拒绝、Claude cloak 入口点解析、外部修改冲突、热切换保护及旧数据格式拒绝。
+兼容性回归已使用官方 v8.1.25，验证凭证自定义头在 HTTP/SSE/WS 中的优先级、配置生命周期不修改凭证头、应用后新增 API-key 的 UA/Beta 补充，以及 Claude 软件版本与预览结果。另验证 Claude `never` 模式下的配置基线回退、较新软件版本保留及设备缓存绕过，`cli` 与 `cli-bg` 请求及预览边界，以及 `sdk-cli` cloak 入口点对 User-Agent 的实际改写和预览 `unknown`。单元测试覆盖 schema 12 宿主注册／重配置、schema 13 宿主兼容和旧宿主拒绝、Claude cloak 入口点解析、外部修改冲突、热切换保护及旧数据格式拒绝。
 
 浏览器测试使用 Playwright，可通过 `PLAYWRIGHT_MODULE` 或 `PLAYWRIGHT_MCP_ENDPOINT` 指定已有安装或浏览器服务。覆盖按 key 分组、快照填入后编辑、完整手动配置、部分字段禁止保存、清空后停用、时区依赖身份快照、失败后保留草稿、渠道切换、自动刷新保持输入焦点、预览竞态、批量删除、删除后继续编辑、窄屏与深色布局，以及同源鉴权桥和回退。常规检查还覆盖每组历史淘汰、并发采集、原子持久化、失败回滚、日志歧义和敏感信息过滤。
 
 ## 变更记录
+
+### 1.4.2
+
+- 适配官方 CPA v8.1.25：内置参数／规则来源同步到 v8.1.25，最低兼容基线保持 v8.1.20 / schema 12；Go SDK 依赖继续固定 v8.1.22，因插件使用的 ABI 包在两者之间逐字节相同。
+- 复核 Claude／Codex 指纹默认值、`header-defaults`、`disable-codex-cloaking`、ETag／`X-CPA-VERSION` 与请求日志格式均未变化。
+- 预览识别 v8.1.24 新增的凭证项 `http-to-websockets`：普通 HTTP 请求可能改经上游 WebSocket 传输时按握手路径计算 `beta-features` 默认值，并在场景说明中区分“允许 WebSocket”和“可能转换传输”。
+- 区分配置文件 API-key 与文件凭证 API-key：按 CPA v8.1.25 的 `auth_kind` 分类，文件凭证显式声明为 API-key 时不再套用 OAuth `header-defaults`，同时仍由 after 补充渠道 UA；预览会注明该分类。
+- 兼容性回归改用官方 v8.1.25。
 
 ### 1.4.1
 

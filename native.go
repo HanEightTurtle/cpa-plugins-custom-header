@@ -86,6 +86,51 @@ func boolAt(root any, path ...string) (bool, bool) {
 	b, ok := nestedValue(root, path...).(bool)
 	return b, ok
 }
+
+// credentialWebsocketTransport reports whether the selected credential may use
+// the Codex upstream websocket transport, and whether CPA is configured to route
+// ordinary HTTP requests onto it. v8.1.24 added the per-credential
+// http-to-websockets option; credential metadata stores its canonical snake_case
+// name, while configuration-backed keys keep the config spelling. CPA's
+// NormalizeCredentialMetadata gives the canonical name precedence when both
+// spellings exist, so the canonical name is checked first here too.
+func credentialWebsocketTransport(entry map[string]any) (websocket, conversion bool) {
+	websocket, _ = boolSetting(entry, "websockets")
+	conversion, _ = boolSetting(entry, "http_to_websockets", "http-to-websockets")
+	return websocket, conversion
+}
+
+// credentialKindStatus describes what the runtime lookup could establish about
+// a file-backed credential's authentication kind.
+type credentialKindStatus int
+
+const (
+	// credentialKindAnswered means the host classified this same provider. An
+	// empty account type keeps the pre-v8.1.25 OAuth assumption.
+	credentialKindAnswered credentialKindStatus = iota
+	// credentialKindUnavailable means the lookup failed, so the kind is unknown.
+	credentialKindUnavailable
+	// credentialKindMismatch means the file now resolves to another provider;
+	// its stored entry no longer describes this route at all.
+	credentialKindMismatch
+)
+
+// credentialAccountType resolves the host's own classification of a file-backed
+// credential. CPA v8.1.25 preserves an explicit auth_kind on credential files,
+// and its Codex OAuth header defaults skip every API-key credential.
+func (e *engine) credentialAccountType(index, provider string) (string, credentialKindStatus) {
+	if index == "" || e.lookup == nil {
+		return "", credentialKindUnavailable
+	}
+	resolved, accountType, err := e.lookup(index)
+	if err != nil {
+		return "", credentialKindUnavailable
+	}
+	if !strings.EqualFold(strings.TrimSpace(resolved), strings.TrimSpace(provider)) {
+		return "", credentialKindMismatch
+	}
+	return strings.ToLower(strings.TrimSpace(accountType)), credentialKindAnswered
+}
 func mergeObjects(base, override map[string]any) map[string]any {
 	out := make(map[string]any, len(base)+len(override))
 	for k, v := range base {
@@ -227,17 +272,41 @@ func (e *engine) preview(headers http.Header, r record, last requestContext, obs
 	}
 	scope := ruleScope{family: r.Family, cpaVersion: strings.TrimSpace(out.CPAVersion), doc: doc, last: last, observed: observed, entryKnown: !observed}
 	if err == nil && observed && last.Provider == r.Family {
-		scope.apiKey = configAPIKeyProvider(last.AuthID) == last.Provider
-		if scope.apiKey {
+		scope.configKey = configAPIKeyProvider(last.AuthID) == last.Provider
+		scope.apiKey = scope.configKey
+		if scope.configKey {
 			scope.entry, scope.entryKnown = selectedKey(doc, last.Provider, last.AuthIndex)
 		} else if e.credential != nil && last.AuthIndex != "" {
 			var credentialErr error
 			scope.entry, credentialErr = e.credential(last.AuthIndex)
 			scope.entryKnown = credentialErr == nil && scope.entry != nil
+			if scope.entryKnown {
+				// A credential file may declare an explicit API-key auth_kind;
+				// CPA then skips the OAuth header defaults it would otherwise apply.
+				accountType, kind := e.credentialAccountType(last.AuthIndex, last.Provider)
+				if kind == credentialKindMismatch {
+					// The file now serves another provider, so its captured entry
+					// and headers must not shape this route's prediction.
+					scope.entry, scope.entryKnown = nil, false
+					out.Scenario.Message += " 所选文件凭证已改为其他提供者，当前请求不能按该凭证预测；请以发送前日志为准。"
+				} else if kind == credentialKindUnavailable {
+					scope.kindUnknown = true
+					out.Scenario.Message += " 未能确认所选文件凭证的 OAuth／API-key 类别，相关指纹默认值无法确定。"
+				} else if accountType == "api_key" {
+					scope.apiKey = true
+					out.Scenario.Message += " 所选文件凭证按 API-key 分类，OAuth 渠道设置不参与预测。"
+				}
+			}
 		}
-		if ws, ok := boolAt(scope.entry, "websockets"); ok && ws {
-			scope.websocket = true
-			out.Scenario.Message += " 所选凭证允许上游 WebSocket；可能回退 HTTP。"
+		if r.Family == "codex" {
+			if websocket, conversion := credentialWebsocketTransport(scope.entry); websocket || conversion {
+				scope.websocket = true
+				if conversion {
+					out.Scenario.Message += " 所选凭证可能把普通 HTTP 请求转为上游 WebSocket 传输；仅在需要新建连接时生效，失败时可能回退 HTTP。"
+				} else {
+					out.Scenario.Message += " 所选凭证允许上游 WebSocket；可能回退 HTTP。"
+				}
+			}
 		}
 		if last.Provider == "codex" && last.Model != "" {
 			scope.modelHeaders, scope.modelError = e.modelHeaders(headers, last.Model)
@@ -262,7 +331,9 @@ func (e *engine) preview(headers http.Header, r record, last requestContext, obs
 		}
 		if planErr == nil {
 			proposed.doc = planned.config
-			if scope.apiKey {
+			if scope.configKey {
+				// Only configuration-backed keys have a planned config entry; a
+				// file-backed credential keeps the document already read above.
 				proposed.entry, proposed.entryKnown = selectedKey(planned.config, r.Family, last.AuthIndex)
 			}
 		} else {
@@ -298,7 +369,7 @@ func (e *engine) preview(headers http.Header, r record, last requestContext, obs
 			}
 		}
 		if name == "X-Codex-Beta-Features" {
-			detail += " beta-features 默认值仅作用于 WebSocket 握手。"
+			detail += " beta-features 默认值仅作用于上游 WebSocket 握手；凭证配置 http-to-websockets 时普通 HTTP 请求可能改经该传输。"
 		}
 		out.NativePlan = append(out.NativePlan, nativePlanRow{Name: name, Method: method, Detail: detail})
 	}

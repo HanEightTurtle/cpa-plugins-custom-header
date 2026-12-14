@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -179,6 +180,225 @@ func TestCodexConfigCredentialModelAndOAuthScopes(t *testing.T) {
 		})
 	}
 }
+
+// v8.1.24 added http-to-websockets: ordinary HTTP requests are routed through
+// the Codex upstream websocket transport, where the beta-features default
+// applies. A credential without it keeps the HTTP path and no WebSocket default.
+func TestCodexHTTPToWebsocketsCredentialReportsTransport(t *testing.T) {
+	const cfg = `{"oauth":{"providers":{"codex":{"header-defaults":{"beta-features":"oauth-beta"}}}},"api-keys":{"codex":[{"keys":[{"auth_index":"key-a"},{"auth_index":"key-b","http-to-websockets":true}]}]}}`
+	e := previewFixture(t, cfg, ruleVersion)
+	r := previewRecord(t, e, "codex")
+	last := routeFor(r, "codex", "oauth.json", "oauth")
+
+	e.credential = func(string) (map[string]any, error) {
+		return map[string]any{"disable_codex_cloaking": true, "http_to_websockets": true}, nil
+	}
+	p := e.preview(previewHeaders(), r, last, true)
+	if !strings.Contains(p.Scenario.Message, "转为上游 WebSocket") {
+		t.Fatalf("converted HTTP transport not reported: %q", p.Scenario.Message)
+	}
+
+	e.credential = func(string) (map[string]any, error) {
+		return map[string]any{"disable_codex_cloaking": true}, nil
+	}
+	p = e.preview(previewHeaders(), r, last, true)
+	if strings.Contains(p.Scenario.Message, "WebSocket") {
+		t.Fatalf("plain HTTP request reported as websocket transport: %q", p.Scenario.Message)
+	}
+
+	last.AuthID = testConfigKeyID("codex")
+	last.AuthIndex = "key-b"
+	p = e.preview(previewHeaders(), r, last, true)
+	if !strings.Contains(p.Scenario.Message, "转为上游 WebSocket") {
+		t.Fatalf("config key conversion not reported: %q", p.Scenario.Message)
+	}
+}
+
+// The beta-features default is only usable on a websocket handshake, and the
+// OAuth header defaults do not apply to API-key credentials (CPA v8.1.25 keeps
+// an explicit file auth_kind). Check the resolved native value directly because
+// the comparison table's native column is the bundled default.
+func TestCodexRuleScopeWebsocketAndCredentialKind(t *testing.T) {
+	doc := map[string]any{
+		"oauth": map[string]any{"providers": map[string]any{"codex": map[string]any{
+			"header-defaults": map[string]any{"user-agent": "oauth-ua", "beta-features": "oauth-beta"},
+		}}},
+	}
+	base := ruleScope{family: "codex", cpaVersion: ruleVersion, doc: doc, observed: true, entryKnown: true, entry: map[string]any{"disable_codex_cloaking": true}}
+	resolve := func(apiKey, websocket bool, name string) (headerValue, headerValue) {
+		scope := base
+		scope.apiKey, scope.websocket = apiKey, websocket
+		return scope.resolve(name, map[string]string{})
+	}
+
+	if native, _ := resolve(false, true, "User-Agent"); native.Value != "oauth-ua" || !strings.Contains(native.Source, "header-defaults") {
+		t.Fatalf("OAuth credential lost its configured UA: %+v", native)
+	}
+	if native, final := resolve(false, true, "X-Codex-Beta-Features"); native.Value != "oauth-beta" || final.State != "unknown" || !strings.Contains(final.Reason, "WebSocket") {
+		t.Fatalf("OAuth websocket beta default not resolved: %+v / %+v", native, final)
+	}
+	if native, final := resolve(false, false, "X-Codex-Beta-Features"); native.State != "absent" || final.State != "absent" {
+		t.Fatalf("HTTP request gained a websocket-only beta default: %+v / %+v", native, final)
+	}
+	if native, _ := resolve(true, true, "User-Agent"); native.Value != "" || strings.Contains(native.Source, "header-defaults") {
+		t.Fatalf("API-key credential received the OAuth UA default: %+v", native)
+	}
+	if native, _ := resolve(true, true, "X-Codex-Beta-Features"); native.State != "absent" {
+		t.Fatalf("API-key credential received the OAuth beta default on websocket: %+v", native)
+	}
+
+	// An unresolved file credential is neither OAuth nor API key.
+	unresolved := base
+	unresolved.kindUnknown = true
+	if native, final := unresolved.resolve("User-Agent", map[string]string{}); native.State != "unknown" || final.State != "unknown" {
+		t.Fatalf("unknown credential kind produced a concrete UA: %+v / %+v", native, final)
+	}
+	if native, _ := unresolved.resolve("Originator", map[string]string{}); native.State != "unknown" {
+		t.Fatalf("unknown credential kind produced a concrete Originator: %+v", native)
+	}
+}
+
+func TestFileBackedAPIKeyKeepsAfterUserAgentInjection(t *testing.T) {
+	e := testEngine(t)
+	key := "sk-file-api-key"
+	setup := clientRequest("file-key-setup", key, "codex", "0.155.0")
+	e.before(setup)
+	applied := observed(e, key, "codex")
+	applyRecord(t, e, applied)
+
+	// Simulate an applied native write covering the OAuth UA default.
+	e.mu.Lock()
+	snapshot := e.doc.Applied["codex"]
+	snapshot.Native = &nativeState{Global: map[string]bool{"User-Agent": true}, Changes: []nativeChange{{
+		Kind: "config", Family: "codex", Path: []string{"oauth", "providers", "codex", "header-defaults", "user-agent"},
+		Before: json.RawMessage(`null`), After: json.RawMessage(`"` + codexDefaultUA + `"`),
+	}}}
+	e.doc.Applied["codex"] = snapshot
+	e.mu.Unlock()
+
+	// The callers send a different version than the applied snapshot, so an
+	// exact match proves the callback used the applied value and not the input.
+	request := clientRequest("file-key-turn", key, "codex", "0.199.0")
+	e.before(request)
+	e.lookup = func(string) (string, string, error) { return "codex", "api_key", nil }
+	if got := after(e, request, "pk").Get("User-Agent"); got != applied.Headers["User-Agent"] {
+		t.Fatalf("file-backed API key lost the applied after injection: %q, want %q", got, applied.Headers["User-Agent"])
+	}
+
+	// The same applied native write does cover an OAuth credential, so the
+	// plugin leaves UA to CPA instead of duplicating the callback header.
+	request = clientRequest("file-oauth-turn", key, "codex", "0.199.0")
+	e.before(request)
+	e.lookup = func(string) (string, string, error) { return "codex", "oauth", nil }
+	if got := after(e, request, "pk").Get("User-Agent"); got != "" {
+		t.Fatalf("OAuth credential double-injected the native UA: %q", got)
+	}
+}
+
+func TestCredentialWebsocketTransportAcceptsConfigAndMetadataSpellings(t *testing.T) {
+	for _, tc := range []struct {
+		entry      map[string]any
+		websocket  bool
+		conversion bool
+	}{
+		{map[string]any{"websockets": true}, true, false},
+		{map[string]any{"http_to_websockets": true}, false, true},
+		{map[string]any{"http-to-websockets": true}, false, true},
+		{map[string]any{"http-to-websockets": "true"}, false, true},
+		{map[string]any{"http-to-websockets": "1"}, false, true},
+		{map[string]any{"http-to-websockets": false, "websockets": true}, true, false},
+		// CPA's canonical snake_case name wins when both spellings conflict.
+		{map[string]any{"http_to_websockets": false, "http-to-websockets": true}, false, false},
+		{map[string]any{"http_to_websockets": true, "http-to-websockets": false}, false, true},
+		{map[string]any{"disable_codex_cloaking": true}, false, false},
+		{nil, false, false},
+	} {
+		websocket, conversion := credentialWebsocketTransport(tc.entry)
+		if websocket != tc.websocket || conversion != tc.conversion {
+			t.Fatalf("%v: got (%t, %t), want (%t, %t)", tc.entry, websocket, conversion, tc.websocket, tc.conversion)
+		}
+	}
+}
+
+// Preview must use the host's classification to pick the OAuth overlay, not the
+// mere presence of a credential file, and must keep the file credential's
+// headers when planning the native configuration. The Native column is the
+// bundled default, so the kind-dependent outcome is asserted on Final.
+func TestPreviewUsesFileBackedCredentialKind(t *testing.T) {
+	const cfg = `{"oauth":{"providers":{"codex":{"header-defaults":{"user-agent":"oauth-ua"}}}},"upstream":{"claude":{"header-defaults":{"package-version":"9.9.9"}}}}`
+	e := previewFixture(t, cfg, ruleVersion)
+	codex := previewRecord(t, e, "codex")
+	last := routeFor(codex, "codex", "credential.json", "pk")
+
+	// A credential header override proves the planned configuration kept the
+	// file entry instead of replacing it with an absent config key.
+	e.credential = func(string) (map[string]any, error) {
+		return map[string]any{"type": "codex", "disable_codex_cloaking": true, "headers": map[string]any{"User-Agent": "file-ua"}}, nil
+	}
+	e.lookup = func(string) (string, string, error) { return "codex", "api_key", nil }
+	p := e.preview(previewHeaders(), codex, last, true)
+	if !strings.Contains(p.Scenario.Message, "API-key 分类") {
+		t.Fatalf("file-backed API key classification not reported: %q", p.Scenario.Message)
+	}
+	if ua := rowFor(t, p, "User-Agent"); ua.Final.State != "value" || ua.Final.Value != "file-ua" {
+		t.Fatalf("file-backed API key lost its credential entry: %+v", ua.Final)
+	}
+
+	// Without an override the kind decides whether the planned OAuth
+	// header-defaults entry can reach the request at all.
+	e.credential = func(string) (map[string]any, error) {
+		return map[string]any{"type": "codex", "disable_codex_cloaking": true}, nil
+	}
+	e.lookup = func(string) (string, string, error) { return "codex", "oauth", nil }
+	p = e.preview(previewHeaders(), codex, last, true)
+	if ua := rowFor(t, p, "User-Agent"); !strings.HasPrefix(ua.Final.Source, "CPA header-defaults") {
+		t.Fatalf("OAuth credential lost its configured default path: %+v", ua.Final)
+	}
+	e.lookup = func(string) (string, string, error) { return "codex", "api_key", nil }
+	p = e.preview(previewHeaders(), codex, last, true)
+	if ua := rowFor(t, p, "User-Agent"); strings.HasPrefix(ua.Final.Source, "CPA header-defaults") || ua.Final.Value != codex.Headers["User-Agent"] {
+		t.Fatalf("API-key credential received the OAuth default: %+v", ua.Final)
+	}
+
+	// An unanswered or provider-mismatched classification must not fall back to
+	// the OAuth defaults as if they were confirmed.
+	e.lookup = func(string) (string, string, error) { return "", "", errors.New("gone") }
+	p = e.preview(previewHeaders(), codex, last, true)
+	if ua := rowFor(t, p, "User-Agent"); ua.Final.State != "unknown" || !strings.Contains(ua.Final.Reason, "类别") {
+		t.Fatalf("failed lookup produced a concrete OAuth prediction: %+v", ua.Final)
+	}
+
+	// A file that moved to another provider invalidates its captured entry
+	// rather than leaving stale headers in the prediction.
+	e.credential = func(string) (map[string]any, error) {
+		return map[string]any{"type": "codex", "disable_codex_cloaking": true, "headers": map[string]any{"User-Agent": "file-ua"}}, nil
+	}
+	e.lookup = func(string) (string, string, error) { return "claude", "api_key", nil }
+	p = e.preview(previewHeaders(), codex, last, true)
+	if !strings.Contains(p.Scenario.Message, "已改为其他提供者") {
+		t.Fatalf("provider mismatch not reported: %q", p.Scenario.Message)
+	}
+	if ua := rowFor(t, p, "User-Agent"); ua.Final.State != "unknown" || ua.Final.Value == "file-ua" {
+		t.Fatalf("stale provider entry still shaped the prediction: %+v", ua.Final)
+	}
+
+	// Claude file credentials previously lost their planned entry the same way.
+	// A distinct request ID and caller key avoid reusing the pending capture above.
+	e.before(clientRequest("claude-preview-record", "sk-claude-preview-key", "claude", "2.1.280"))
+	claude := observed(e, "sk-claude-preview-key", "claude")
+	e.credential = func(string) (map[string]any, error) {
+		return map[string]any{"type": "claude", "headers": map[string]any{"X-Stainless-Runtime-Version": "v99.9.9"}}, nil
+	}
+	e.lookup = func(string) (string, string, error) { return "claude", "api_key", nil }
+	p = e.preview(previewHeaders(), claude, routeFor(claude, "claude", "credential.json", "pk"), true)
+	if row := rowFor(t, p, "X-Stainless-Runtime-Version"); row.Final.State != "value" || row.Final.Value != "v99.9.9" {
+		t.Fatalf("Claude file credential entry was discarded: %+v", row.Final)
+	}
+	if accountType, kind := e.credentialAccountType("", "codex"); kind != credentialKindUnavailable || accountType != "" {
+		t.Fatalf("empty index resolved a credential kind: %q", accountType)
+	}
+}
+
 func TestClaudeCallerOwnedFingerprintAndRuntimeUnknowns(t *testing.T) {
 	for _, version := range []string{ruleVersion, "v9.0.0+build.7"} {
 		t.Run(version, func(t *testing.T) {

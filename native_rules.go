@@ -14,7 +14,9 @@ type ruleScope struct {
 	entry        map[string]any
 	last         requestContext
 	observed     bool
+	configKey    bool
 	apiKey       bool
+	kindUnknown  bool
 	websocket    bool
 	entryKnown   bool
 	modelHeaders map[string]string
@@ -174,6 +176,15 @@ func (s ruleScope) codex(name string, headers map[string]string) (headerValue, h
 	if siwc, _ := boolSetting(s.entry, "use_siwc"); siwc {
 		native = unknown("所选凭证使用 SIWC，需使用该执行路径的身份和平台信息。")
 		final = native
+	}
+	if s.kindUnknown {
+		// The OAuth/global header-defaults overlay and the API-key path may
+		// produce different values for these fields, so neither is predicted
+		// while the credential's kind is unconfirmed.
+		if _, overridden := s.override(name); !overridden && (name == "User-Agent" || name == "Originator" || name == "X-Codex-Beta-Features") {
+			native = unknown("未能确认所选文件凭证的 OAuth／API-key 类别，无法确定 CPA 的 OAuth 默认值是否适用。")
+			final = native
+		}
 	}
 	return native, final
 }

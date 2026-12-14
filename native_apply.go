@@ -31,6 +31,10 @@ type nativeState struct {
 	Message string          `json:"message"`
 }
 
+// handles reports whether the native write alone covers a field, so the plugin
+// must not also set it in the callback. apiKey is the host's effective
+// classification: CPA skips Codex header-defaults for every API-key credential,
+// including a file-backed one whose auth_kind says so.
 func (n *nativeState) handles(family, name string, apiKey bool) bool {
 	if !n.Global[name] {
 		return false

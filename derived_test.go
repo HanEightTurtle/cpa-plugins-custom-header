@@ -170,6 +170,15 @@ func TestDerivedObservationPreviewAndPersistence(t *testing.T) {
 	if p.DerivedFields.Available || p.DerivedFields.UserAgent.State != "unknown" || !p.LastPluginRewrite.Available {
 		t.Fatal("credential error must invalidate prediction but preserve actual observation")
 	}
+	// A file-backed API key is still a file credential for workspace derivation:
+	// CPA skips the OAuth header defaults, but the account email remains the
+	// workspace username, matching the actual after rewriting.
+	e.credential = func(string) (map[string]any, error) { return map[string]any{"email": "alice@example.com"}, nil }
+	e.lookup = func(string) (string, string, error) { return "codex", "api_key", nil }
+	p = e.preview(previewHeaders(), edited, last, true)
+	if got := derivedRow(t, p.DerivedFields, "header", "workspaces"); got.Value.Paths[0] != "/Users/alice/Documents/demo" {
+		t.Fatalf("file-backed API key lost its credential user: %+v", got)
+	}
 }
 
 func TestHAPIRequestObservationRefresh(t *testing.T) {

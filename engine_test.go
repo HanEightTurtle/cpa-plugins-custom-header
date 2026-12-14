@@ -20,16 +20,20 @@ func testConfigKeyID(provider string) string { return provider + ":apikey:012345
 func testEngine(t *testing.T) *engine {
 	t.Helper()
 	cfg := config{DataPath: filepath.Join(t.TempDir(), "headers.json"), ManagementBaseURL: "http://127.0.0.1:8317"}
-	e := newEngine(cfg, func(index string) (string, error) {
+	e := newEngine(cfg, func(index string) (string, string, error) {
 		switch index {
 		case "c":
-			return "claude", nil
+			return "claude", "", nil
 		case "o":
-			return "codex", nil
+			return "codex", "", nil
 		case "other":
-			return "openai", nil
+			return "openai", "", nil
+		case "oauth":
+			// Older hosts do not classify the credential; the plugin keeps the
+			// pre-v8.1.25 OAuth assumption for an empty account type.
+			return "codex", "", nil
 		default:
-			return "", errors.New("not found")
+			return "", "", errors.New("not found")
 		}
 	})
 	t.Cleanup(e.close)
@@ -187,7 +191,7 @@ func TestConfigAPIKeyProviderUsesSelectedCredentialNotMixedPool(t *testing.T) {
 		{"openai-compatibility:openai-compatible-team:e877f54e257d", "openai-compatible-team"},
 		{"openai-compatibility:openai-compatibility:e877f54e257d", "openai-compatibility"},
 	} {
-		if got, configKey, err := e.selectedProvider(tc.id, "unavailable"); err != nil || got != tc.want || !configKey {
+		if got, configKey, apiKey, err := e.selectedProvider(tc.id, "unavailable"); err != nil || got != tc.want || !configKey || !apiKey {
 			t.Fatalf("config key %s resolved as %q (configKey=%t): %v", tc.id, got, configKey, err)
 		}
 	}
@@ -206,7 +210,7 @@ func TestConfigAPIKeyProviderUsesSelectedCredentialNotMixedPool(t *testing.T) {
 		"openai-compatibility:onlyonepart",
 		"unrelated:apikey:0123456789ab",
 	} {
-		if _, _, err := e.selectedProvider(invalid, "unavailable"); err == nil {
+		if _, _, _, err := e.selectedProvider(invalid, "unavailable"); err == nil {
 			t.Fatalf("accepted invalid or unknown credential %q", invalid)
 		}
 	}
@@ -360,13 +364,19 @@ func TestClientIdentityRejectsAmbiguityAndIgnoresLookalikes(t *testing.T) {
 func TestFileCredentialProviderChangesAreNotCached(t *testing.T) {
 	e := testEngine(t)
 	current := "claude"
-	e.lookup = func(string) (string, error) { return current, nil }
-	if got, configKey, err := e.selectedProvider("credential.json", "same-index"); err != nil || got != "claude" || configKey {
+	accountType := "oauth"
+	e.lookup = func(string) (string, string, error) { return current, accountType, nil }
+	if got, configKey, apiKey, err := e.selectedProvider("credential.json", "same-index"); err != nil || got != "claude" || configKey || apiKey {
 		t.Fatalf("first lookup: %s %v", got, err)
 	}
-	current = "codex"
-	if got, configKey, err := e.selectedProvider("credential.json", "same-index"); err != nil || got != "codex" || configKey {
-		t.Fatalf("stale provider after auth-file update: %s %v", got, err)
+	// A file-backed credential keeps its own auth_kind; CPA v8.1.25 preserves
+	// an explicit API-key classification on credential files.
+	current, accountType = "codex", "api_key"
+	if got, configKey, apiKey, err := e.selectedProvider("credential.json", "same-index"); err != nil || got != "codex" || configKey || !apiKey {
+		t.Fatalf("stale provider or auth kind after auth-file update: %s %v", got, err)
+	}
+	if got, configKey, apiKey, err := e.selectedProvider(testConfigKeyID("codex"), "same-index"); err != nil || got != "codex" || !configKey || !apiKey {
+		t.Fatalf("configuration key classification: %s %v", got, err)
 	}
 }
 

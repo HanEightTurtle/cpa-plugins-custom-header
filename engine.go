@@ -104,7 +104,7 @@ type engine struct {
 	replay      map[string]pendingRequest
 	storeEpoch  uint64
 	derived     derivedCache
-	lookup      func(string) (string, error)
+	lookup      func(string) (string, string, error)
 	credential  func(string) (map[string]any, error)
 	transition  bool
 	write       func(string, []byte) error
@@ -124,7 +124,7 @@ type engine struct {
 func emptyDocument() document {
 	return document{Format: storeFormat, Version: storeVersion, Records: make(map[string]record), Applied: make(map[string]snapshot), Latest: make(map[string]requestContext), Classes: make(map[string]classObservation)}
 }
-func newEngine(cfg config, lookup func(string) (string, error)) *engine {
+func newEngine(cfg config, lookup func(string) (string, string, error)) *engine {
 	e := &engine{cfg: cfg, doc: emptyDocument(), pending: make(map[string]pendingRequest), replay: make(map[string]pendingRequest), lookup: lookup, write: atomicWrite, stop: make(chan struct{}), done: make(chan struct{})}
 	doc, err := loadDocument(cfg.DataPath)
 	if err != nil {
@@ -367,7 +367,7 @@ func (e *engine) after(req pluginapi.RequestInterceptRequest) pluginapi.RequestI
 	}
 	index, _ := req.Metadata["selected_auth_index"].(string)
 	selectedID, _ := req.Metadata["selected_auth_id"].(string)
-	provider, configKey, err := e.selectedProvider(selectedID, index)
+	provider, configKey, apiKey, err := e.selectedProvider(selectedID, index)
 	e.mu.Lock()
 	blocked = e.transition || len(e.doc.Recovery) > 0 || e.loadBlocked
 	active := e.doc.Applied[provider]
@@ -421,7 +421,7 @@ func (e *engine) after(req pluginapi.RequestInterceptRequest) pluginapi.RequestI
 	headers := cloneHeaders(selected.Record.Headers)
 	if selected.Native != nil {
 		for name := range headers {
-			if selected.Native.handles(provider, name, configKey) {
+			if selected.Native.handles(provider, name, apiKey) {
 				delete(headers, name)
 			}
 		}
@@ -584,27 +584,34 @@ func configAPIKeyProvider(selectedID string) string {
 	return ""
 }
 
-func (e *engine) selectedProvider(selectedID, index string) (provider string, configKey bool, err error) {
+// selectedProvider resolves the provider and how the credential authenticates.
+// configKey marks a configuration-backed API key, whose entry lives in the
+// management configuration; apiKey marks any API-key credential, including a
+// file-backed one. CPA v8.1.25 preserves an explicit file auth_kind, and its
+// Codex header defaults skip API-key credentials, so the two must not be
+// conflated: a file-backed API key is still not a configuration key.
+func (e *engine) selectedProvider(selectedID, index string) (provider string, configKey, apiKey bool, err error) {
 	// CPA's get_runtime callback omits configuration-backed API keys.
 	// Their host-generated IDs explicitly encode the provider; the affinity
 	// namespace may be "mixed", and ToFormat alone is not a provider identity.
 	if provider := configAPIKeyProvider(selectedID); provider != "" {
-		return provider, true, nil
+		return provider, true, true, nil
 	}
 	if index == "" || e.lookup == nil {
-		return "", false, errors.New("missing selected credential")
+		return "", false, false, errors.New("missing selected credential")
 	}
 	// Resolve file-backed credentials on each attempt: an auth file can change
 	// provider without changing its path-derived runtime identity.
-	provider, err = e.lookup(index)
+	var accountType string
+	provider, accountType, err = e.lookup(index)
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	if provider == "" {
-		return "", false, errors.New("unknown provider")
+		return "", false, false, errors.New("unknown provider")
 	}
-	return provider, false, nil
+	return provider, false, strings.EqualFold(strings.TrimSpace(accountType), "api_key"), nil
 }
 func (e *engine) complete(req pluginapi.RequestCompletion) {
 	e.mu.Lock()

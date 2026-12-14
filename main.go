@@ -47,11 +47,11 @@ import (
 )
 
 const pluginID = "custom-header"
-const pluginVersion = "1.4.1"
+const pluginVersion = "1.4.2"
 
 // The minimum supported host remains CPA v8.1.20, whose plugin schema is 12.
-// CPA v8.1.22 uses schema 13 and remains backward compatible with schema 12;
-// the optional body-omission capabilities do not change this plugin's contract.
+// CPA v8.1.25 still uses schema 13 and remains backward compatible with schema
+// 12; the optional body-omission capabilities do not change this plugin's contract.
 // Keep this independent of pluginabi.SchemaVersion: an SDK bump must not
 // silently raise the minimum host contract.
 const pluginSchemaVersion uint32 = 12
@@ -174,12 +174,16 @@ func callHost(method string, value, result any) error {
 	return json.Unmarshal(envelope.Result, result)
 }
 
-func hostProvider(index string) (string, error) {
+// hostProvider returns the provider and the host's effective account type. The
+// account type is CPA's own classification, including an explicit auth_kind on
+// a file-backed credential, so the plugin does not have to read credential files
+// to decide whether the Codex header defaults apply.
+func hostProvider(index string) (string, string, error) {
 	var response pluginapi.HostAuthGetRuntimeResponse
 	if err := callHost(pluginabi.MethodHostAuthGetRuntime, pluginapi.HostAuthGetRequest{AuthIndex: index}, &response); err != nil {
-		return "", err
+		return "", "", err
 	}
-	return response.Auth.Provider, nil
+	return response.Auth.Provider, response.Auth.AccountType, nil
 }
 
 func hostCredential(index string) (map[string]any, error) {

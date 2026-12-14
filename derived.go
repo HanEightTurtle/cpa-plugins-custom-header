@@ -382,7 +382,7 @@ func (e *engine) previewDerived(out *previewDocument, r record, last requestCont
 		user = ""
 	case !observed:
 		user = "" // template only: no selected credential is known
-	case !scope.apiKey && e.credential != nil && last.AuthIndex != "":
+	case !scope.configKey && e.credential != nil && last.AuthIndex != "":
 		if scope.entryKnown {
 			user = credentialWorkspaceUser(scope.entry, last.AuthID)
 		} else {
