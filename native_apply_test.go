@@ -170,16 +170,32 @@ func TestNativeApplySwitchDisableRestoresOnlyOwnedFields(t *testing.T) {
 	if _, err := e.nativeMutate(auth, "apply", r.ID, ""); err != nil {
 		t.Fatal(err)
 	}
-	if textAt(f.doc, "oauth", "providers", "codex", "header-defaults", "user-agent") != r.Headers["User-Agent"] {
-		t.Fatal("global native UA not written")
+	if nestedValue(f.doc, "oauth", "providers", "codex", "header-defaults", "user-agent") != nil {
+		t.Fatal("non-empty Codex header-defaults.user-agent was not removed")
+	}
+	if nestedValue(f.doc, "oauth", "providers", "codex", "header-defaults", "beta-features") != nil {
+		t.Fatal("Codex header-defaults.beta-features was written")
 	}
 	key, err := apiKeyObject(f.doc, "codex", "key1")
 	if err != nil || !sameStoredJSON(key["headers"], map[string]string{"X-Unrelated": "keep"}) {
 		t.Fatal("credential headers changed", err)
 	}
+	if disabled, ok := boolAt(key, "disable-codex-cloaking"); !ok || !disabled {
+		t.Fatal("API-key cloaking switch not disabled")
+	}
+	if disabled, ok := boolAt(f.doc, "upstream", "codex", "disable-codex-cloaking"); !ok || !disabled {
+		t.Fatal("global Codex cloaking switch not disabled")
+	}
 	s := e.doc.Applied["codex"].Native
-	if s == nil || !s.handles("codex", "User-Agent", false) || s.handles("codex", "User-Agent", true) || s.handles("codex", "Originator", false) {
-		t.Fatal("native/fallback partition", s)
+	if s == nil {
+		t.Fatal("missing native state")
+	}
+	for _, c := range s.Changes {
+		for _, part := range c.Path {
+			if part == "header-defaults" && c.After != nil {
+				t.Fatalf("Codex header-defaults was written: %+v", c)
+			}
+		}
 	}
 	r2 := captureNative(t, e, "codex", "0.170.0")
 	if _, err := e.nativeMutate(auth, "apply", r2.ID, ""); err != nil {
@@ -323,8 +339,8 @@ func TestClaudeDefaultsKeepCallerOwnedHeaderFallback(t *testing.T) {
 func TestBetaFallbackDoesNotDependOnTransport(t *testing.T) {
 	e, f, auth := nativeFixtureEngine(t, `{"api-keys":{"codex":[{"keys":[{"auth_index":"key1","api-key":"fake"}]}]}}`)
 	saveConfiguration(t, e, auth, codexDraft("codex_cli_rs/0.160.0 (Linux; x86_64)"))
-	if textAt(f.doc, "oauth", "providers", "codex", "header-defaults", "beta-features") != "multi_agent" {
-		t.Fatal("native Beta default not retained", f.doc)
+	if nestedValue(f.doc, "oauth", "providers", "codex", "header-defaults") != nil {
+		t.Fatal("Codex header-defaults were written", f.doc)
 	}
 	for _, transport := range []string{"http", "websocket"} {
 		for _, index := range []string{"key1", "new-key"} {
@@ -508,5 +524,51 @@ func TestDisableWithoutNativeChangesNeedsNoManagementAPI(t *testing.T) {
 	}
 	if _, ok := e.doc.Applied["claude"]; ok {
 		t.Fatal("configuration still applied")
+	}
+}
+
+func TestCodexApplyDeletesNonEmptyNativeHeaderDefaultsWithWarning(t *testing.T) {
+	const original = `{"oauth":{"providers":{"codex":{"header-defaults":{"user-agent":"old-ua","beta-features":"old-beta"}}}},"unrelated":"keep"}`
+	e, f, auth := nativeFixtureEngine(t, original)
+	originalDoc := copyObject(f.doc)
+	r := captureNative(t, e, "codex", "0.160.0")
+	p := e.preview(auth, r, requestContext{}, false)
+	if len(p.NativeWarnings) != 2 || !strings.Contains(p.NativeWarnings[0], "oauth.providers.codex.header-defaults.user-agent") || !strings.Contains(p.NativeWarnings[1], "oauth.providers.codex.header-defaults.beta-features") {
+		t.Fatalf("preview did not warn about both native fields: %+v", p.NativeWarnings)
+	}
+	if _, err := e.nativeMutate(auth, "apply", r.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if nestedValue(f.doc, "oauth", "providers", "codex", "header-defaults") != nil {
+		t.Fatalf("Codex header-defaults was not removed: %#v", f.doc)
+	}
+	if disabled, ok := boolAt(f.doc, "upstream", "codex", "disable-codex-cloaking"); !ok || !disabled {
+		t.Fatal("Codex cloaking was not disabled")
+	}
+	if _, err := loadDocument(e.cfg.DataPath); err != nil {
+		t.Fatal("deletion journal did not reload", err)
+	}
+	if _, err := e.nativeMutate(auth, "disable", "", "codex"); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(f.doc, originalDoc) {
+		t.Fatalf("disable did not restore non-empty Codex header-defaults\n%v\n%v", f.doc, originalDoc)
+	}
+}
+
+func TestPreviewWarnsAboutCurrentNonEmptyCodexDefaultsWithOldNativeState(t *testing.T) {
+	const cfg = `{"oauth":{"providers":{"codex":{"header-defaults":{"user-agent":"old-ua","beta-features":"old-beta"}}}}}`
+	e, _, auth := nativeFixtureEngine(t, cfg)
+	r := captureNative(t, e, "codex", "0.160.0")
+	snapshot := collectedSnapshot(r)
+	snapshot.AppliedAt = time.Now().UTC()
+	snapshot.Native = &nativeState{Global: map[string]bool{"User-Agent": true, "X-Codex-Beta-Features": true}, Changes: []nativeChange{
+		{Kind: "config", Family: "codex", Path: []string{"oauth", "providers", "codex", "header-defaults", "user-agent"}, After: json.RawMessage(`"old-ua"`)},
+		{Kind: "config", Family: "codex", Path: []string{"oauth", "providers", "codex", "header-defaults", "beta-features"}, After: json.RawMessage(`"old-beta"`)},
+	}}
+	e.doc.Applied["codex"] = snapshot
+	p := e.preview(auth, r, requestContext{}, false)
+	if len(p.NativeWarnings) != 2 {
+		t.Fatalf("preview lost the deletion warning with old native state: %+v", p.NativeWarnings)
 	}
 }

@@ -486,7 +486,7 @@ code {
   font: 11.5px/1.55 var(--mono);
   overflow-wrap: anywhere;
 }
-.workspace-paths { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; }
+.workspace-paths { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; max-height: 240px; overflow: auto; }
 .workspace-paths li { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .path-arrow { color: var(--muted); }
 .metadata-locations { margin-top: 6px; }

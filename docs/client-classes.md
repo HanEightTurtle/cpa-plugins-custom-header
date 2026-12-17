@@ -51,7 +51,7 @@
 | `codex-desktop` | `codex_desktop/`、`codex-desktop/`、`codex desktop/` | `codex_desktop/<ver> (...)` | 客户端名 `Codex Desktop` |
 | `codex-vscode` | `codex_vscode/` | `codex_vscode/<ver> (...)` | VS Code 扩展 |
 | `codex-atlas` | `codex_atlas/`、`codex_chatgpt_desktop/` | `codex_atlas/<ver> (...)` | first-party chat 入口 |
-| `hapi` | `hapi/` | `hapi/0.175.0 (...)` | 第三方 Codex 客户端；UA 以自身产品名开头 |
+| `hapi` | `hapi/` | `hapi/0.175.0 (...)` | 基于官方 Codex 客户端的补丁版；UA 以自身产品名开头 |
 | `dsh` | `deepseek-harness/` | `deepseek-harness/0.2.2-rc.5 (+https://github.com/deepseek-ai/deepseek-harness)` | DSH 强制注入（`dsh-llm/src/attribution.ts`）；可带 `DSH_USER_AGENT_SUFFIX` |
 | `unknown` | 其他 | — | 保持当前行为 |
 
@@ -105,7 +105,7 @@ func (c clientClass) needsCodexFill() bool { return c.family() != "codex" }
 
 ## 7. 类别改变什么、不改变什么
 
-**不改变**：应用身份（UA、Originator、`X-Codex-Beta-Features`）仍由渠道快照统一覆盖，`installation_id` 也优先取渠道快照；原生配置写入路径（`native.go` / `native_apply.go`）与类别无关。
+**不改变**：应用身份（UA、Originator、`X-Codex-Beta-Features`）仍由渠道快照统一覆盖，`installation_id` 也优先取渠道快照；原生配置写入路径（`native.go` / `native_apply.go`）与类别无关；`X-Codex-Beta-Features` 也不按客户端类别区分。
 
 **改变**：元数据/正文的补造决策，即 `after` 里的 `fill`：
 

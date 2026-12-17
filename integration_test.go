@@ -127,6 +127,11 @@ access:
   api-keys: [%q]
 oauth:
   auth-dir: %q
+  providers:
+    codex:
+      header-defaults:
+        user-agent: "old-native-agent"
+        beta-features: "old-native-beta"
 upstream:
   claude:
     header-defaults:
@@ -323,11 +328,26 @@ plugins:
 		if r.Headers["Version"] != "" || r.TurnMetadata["sandbox"] != "" {
 			t.Fatal("retired fields retained in a record", r)
 		}
+		if r.Family == "codex" {
+			code, raw := request("GET", managementBase+"/preview?record_id="+r.ID, managementKey, nil, nil)
+			var warningPreview previewDocument
+			if code != 200 || json.Unmarshal(raw, &warningPreview) != nil || len(warningPreview.NativeWarnings) != 2 {
+				t.Fatalf("Codex preview did not warn about non-empty native header-defaults: %d %s", code, raw)
+			}
+		}
 		body, _ := json.Marshal(map[string]string{"record_id": r.ID})
 		code, raw := request("POST", managementBase+"/apply", managementKey, body, nil)
 		if code != 200 {
 			t.Fatalf("apply failed: %d %s", code, raw)
 		}
+	}
+	code, raw = request("GET", "/v8/management/config", managementKey, nil, nil)
+	appliedNative, err := decodeConfig(raw)
+	if code != 200 || err != nil {
+		t.Fatalf("applied native config: %d %s %v", code, raw, err)
+	}
+	if nestedValue(appliedNative, "oauth", "providers", "codex", "header-defaults") != nil {
+		t.Fatalf("Codex header-defaults was not deleted: %v", appliedNative)
 	}
 	newCodex := codexHeaders.Clone()
 	newCodex.Set("User-Agent", "codex_cli_rs/0.152.0 (Windows 11; x86_64)")

@@ -25,27 +25,14 @@ type nativeChange struct {
 	AfterNullParents    []int           `json:"after_null_parents,omitempty"`
 }
 type nativeState struct {
-	Changes []nativeChange  `json:"changes"`
+	Changes []nativeChange `json:"changes"`
+	// Global is retained for stored-state compatibility. Codex header defaults
+	// are supplied per request by the callback and are no longer written here.
 	Global  map[string]bool `json:"global"`
 	Status  string          `json:"status"`
 	Message string          `json:"message"`
 }
 
-// handles reports whether the native write alone covers a field, so the plugin
-// must not also set it in the callback. apiKey is the host's effective
-// classification: CPA skips Codex header-defaults for every API-key credential,
-// including a file-backed one whose auth_kind says so.
-func (n *nativeState) handles(family, name string, apiKey bool) bool {
-	if !n.Global[name] {
-		return false
-	}
-	if family == "codex" {
-		// Codex header-defaults only apply to OAuth. Beta defaults additionally
-		// depend on transport, so every request keeps the callback fallback.
-		return name == "User-Agent" && !apiKey
-	}
-	return false
-}
 func cloneChanges(in []nativeChange) []nativeChange {
 	if len(in) == 0 {
 		return nil
@@ -266,6 +253,49 @@ func applyChange(b nativeBundle, c nativeChange, reverse, tolerant bool) error {
 	}
 	return putLeaf(root, c.Path, target, prune, nulls)
 }
+
+// nonEmptyNativeValue reports whether a native leaf currently holds a value
+// worth warning about before the plugin deletes it. Missing, null and blank
+// strings are already empty.
+func nonEmptyNativeValue(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var value any
+	if json.Unmarshal(raw, &value) != nil {
+		return true
+	}
+	switch v := value.(type) {
+	case nil:
+		return false
+	case string:
+		return strings.TrimSpace(v) != ""
+	default:
+		return true
+	}
+}
+func pruneEmptyAncestors(root map[string]any, path []string) {
+	for depth := len(path) - 1; depth >= 1; depth-- {
+		parent := root
+		found := true
+		for _, key := range path[:depth-1] {
+			parent = object(parent[key])
+			if parent == nil {
+				found = false
+				break
+			}
+		}
+		if !found {
+			return
+		}
+		key := path[depth-1]
+		child, isObject := parent[key].(map[string]any)
+		if !isObject || len(child) != 0 {
+			return
+		}
+		delete(parent, key)
+	}
+}
 func addNativeChange(b nativeBundle, n *nativeState, c nativeChange, v any) error {
 	root, err := b.root(c)
 	if err != nil {
@@ -274,34 +304,71 @@ func addNativeChange(b nativeBundle, n *nativeState, c nativeChange, v any) erro
 	c.Before = leaf(root, c.Path)
 	c.MissingParents = missingParents(root, c.Path)
 	c.NullParents = nullParents(root, c.Path)
-	c.After, _ = json.Marshal(v)
+	if v == nil {
+		// Deleting an absent leaf is a no-op and must not create empty parents.
+		if c.Before == nil {
+			return nil
+		}
+		c.After = nil
+	} else {
+		c.After, _ = json.Marshal(v)
+	}
 	if err := putLeaf(root, c.Path, c.After, nil, nil); err != nil {
 		return err
+	}
+	if v == nil {
+		pruneEmptyAncestors(root, c.Path)
 	}
 	n.Changes = append(n.Changes, c)
 	return nil
 }
+
+var codexNativeHeaderDefaultPaths = [][]string{
+	{"oauth", "providers", "codex", "header-defaults", "user-agent"},
+	{"oauth", "providers", "codex", "header-defaults", "beta-features"},
+}
+
+func codexNativeHeaderDefaultWarnings(doc map[string]any) []string {
+	var warnings []string
+	for _, path := range codexNativeHeaderDefaultPaths {
+		if nonEmptyNativeValue(leaf(doc, path)) {
+			name := strings.Join(path, ".")
+			warnings = append(warnings, name+" 非空，应用快照会删除 "+name+"。")
+		}
+	}
+	return warnings
+}
+
 func planNative(b nativeBundle, r record) (*nativeState, error) {
 	enabled, err := configurationEnabled(r)
 	if err != nil || !enabled {
 		return nil, err
 	}
 	n := &nativeState{Global: map[string]bool{}, Status: "saved", Message: "原生配置已保存；CPA 热重载异步完成，出站值请参考发送前日志。"}
-	for _, name := range sortedKeys(r.Headers) {
-		field := defaultFields[name]
-		if field == "" {
-			continue
+	if r.Family != "codex" {
+		// Claude header defaults remain native configuration writes.
+		for _, name := range sortedKeys(r.Headers) {
+			field := defaultFields[name]
+			if field == "" {
+				continue
+			}
+			prefix := []string{"upstream", r.Family, "header-defaults"}
+			if err := addNativeChange(b, n, nativeChange{Kind: "config", Family: r.Family, Path: append(prefix, field)}, r.Headers[name]); err != nil {
+				return nil, err
+			}
+			n.Global[name] = true
 		}
-		prefix := []string{"upstream", r.Family, "header-defaults"}
-		if r.Family == "codex" {
-			prefix = []string{"oauth", "providers", "codex", "header-defaults"}
-		}
-		if err := addNativeChange(b, n, nativeChange{Kind: "config", Family: r.Family, Path: append(prefix, field)}, r.Headers[name]); err != nil {
-			return nil, err
-		}
-		n.Global[name] = true
 	}
 	if r.Family == "codex" {
+		// Codex identity headers are supplied per request by after() instead of
+		// CPA header-defaults: native defaults take precedence over the callback
+		// and would overwrite the per-client values. Remove any existing shared
+		// Codex header defaults so CPA cannot fall back to them.
+		for _, path := range codexNativeHeaderDefaultPaths {
+			if err := addNativeChange(b, n, nativeChange{Kind: "config", Family: r.Family, Path: path}, nil); err != nil {
+				return nil, err
+			}
+		}
 		if err := addNativeChange(b, n, nativeChange{Kind: "config", Family: r.Family, Path: []string{"upstream", "codex", "disable-codex-cloaking"}}, true); err != nil {
 			return nil, err
 		}

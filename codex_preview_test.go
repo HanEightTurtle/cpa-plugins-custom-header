@@ -11,14 +11,14 @@ func TestCodexHeaderFallbackUsesCredentialKind(t *testing.T) {
 	draft := codexDraft("codex_cli_rs/0.160.0 (Linux; x86_64)")
 	saveConfiguration(t, e, auth, draft)
 	for _, tc := range []struct {
-		id, index, wantUA string
+		id, index string
 	}{
-		{testConfigKeyID("codex"), "old-key", draft.Headers["User-Agent"]},
-		{"codex:apikey:fedcba987654", "new-key", draft.Headers["User-Agent"]},
-		{"oauth.json", "o", ""},
-		{"gemini:apikey:team.json", "o", ""},
-		{"openai-compatibility:team:work.json", "o", ""},
-		{"codex:apikey:work.json", "o", ""},
+		{testConfigKeyID("codex"), "old-key"},
+		{"codex:apikey:fedcba987654", "new-key"},
+		{"oauth.json", "o"},
+		{"gemini:apikey:team.json", "o"},
+		{"openai-compatibility:team:work.json", "o"},
+		{"codex:apikey:work.json", "o"},
 	} {
 		t.Run(tc.id, func(t *testing.T) {
 			req := clientRequest(tc.id, "sk-fallback", "codex", "0.170.0")
@@ -27,8 +27,8 @@ func TestCodexHeaderFallbackUsesCredentialKind(t *testing.T) {
 			}
 			req.Metadata["selected_auth_id"], req.Metadata["selected_auth_index"] = tc.id, tc.index
 			out := e.after(req)
-			if out.Terminate || out.Headers.Get("User-Agent") != tc.wantUA || out.Headers.Get("Originator") != draft.Headers["Originator"] || out.Headers.Get("X-Codex-Beta-Features") != draft.Headers["X-Codex-Beta-Features"] {
-				t.Fatalf("wrong native/default fallback for %s: %+v", tc.id, out)
+			if out.Terminate || out.Headers.Get("User-Agent") != draft.Headers["User-Agent"] || out.Headers.Get("Originator") != draft.Headers["Originator"] || out.Headers.Get("X-Codex-Beta-Features") != draft.Headers["X-Codex-Beta-Features"] {
+				t.Fatalf("wrong callback fallback for %s: %+v", tc.id, out)
 			}
 			e.complete(pluginapi.RequestCompletion{RequestID: req.RequestID})
 		})

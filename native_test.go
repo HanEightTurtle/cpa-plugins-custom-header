@@ -266,7 +266,8 @@ func TestFileBackedAPIKeyKeepsAfterUserAgentInjection(t *testing.T) {
 	applied := observed(e, key, "codex")
 	applyRecord(t, e, applied)
 
-	// Simulate an applied native write covering the OAuth UA default.
+	// The callback supplies the applied UA for every credential kind instead
+	// of relying on CPA's OAuth-only native header-defaults.
 	e.mu.Lock()
 	snapshot := e.doc.Applied["codex"]
 	snapshot.Native = &nativeState{Global: map[string]bool{"User-Agent": true}, Changes: []nativeChange{{
@@ -278,20 +279,13 @@ func TestFileBackedAPIKeyKeepsAfterUserAgentInjection(t *testing.T) {
 
 	// The callers send a different version than the applied snapshot, so an
 	// exact match proves the callback used the applied value and not the input.
-	request := clientRequest("file-key-turn", key, "codex", "0.199.0")
-	e.before(request)
-	e.lookup = func(string) (string, string, error) { return "codex", "api_key", nil }
-	if got := after(e, request, "pk").Get("User-Agent"); got != applied.Headers["User-Agent"] {
-		t.Fatalf("file-backed API key lost the applied after injection: %q, want %q", got, applied.Headers["User-Agent"])
-	}
-
-	// The same applied native write does cover an OAuth credential, so the
-	// plugin leaves UA to CPA instead of duplicating the callback header.
-	request = clientRequest("file-oauth-turn", key, "codex", "0.199.0")
-	e.before(request)
-	e.lookup = func(string) (string, string, error) { return "codex", "oauth", nil }
-	if got := after(e, request, "pk").Get("User-Agent"); got != "" {
-		t.Fatalf("OAuth credential double-injected the native UA: %q", got)
+	for _, kind := range []string{"api_key", "oauth"} {
+		request := clientRequest("file-key-turn-"+kind, key, "codex", "0.199.0")
+		e.before(request)
+		e.lookup = func(string) (string, string, error) { return "codex", kind, nil }
+		if got := after(e, request, "pk").Get("User-Agent"); got != applied.Headers["User-Agent"] {
+			t.Fatalf("%s credential lost the applied after injection: %q, want %q", kind, got, applied.Headers["User-Agent"])
+		}
 	}
 }
 
@@ -344,15 +338,18 @@ func TestPreviewUsesFileBackedCredentialKind(t *testing.T) {
 		t.Fatalf("file-backed API key lost its credential entry: %+v", ua.Final)
 	}
 
-	// Without an override the kind decides whether the planned OAuth
-	// header-defaults entry can reach the request at all.
+	// Applying the snapshot removes the shared Codex header-defaults, so both
+	// OAuth and API-key credentials receive the snapshot UA from after().
 	e.credential = func(string) (map[string]any, error) {
 		return map[string]any{"type": "codex", "disable_codex_cloaking": true}, nil
 	}
 	e.lookup = func(string) (string, string, error) { return "codex", "oauth", nil }
 	p = e.preview(previewHeaders(), codex, last, true)
-	if ua := rowFor(t, p, "User-Agent"); !strings.HasPrefix(ua.Final.Source, "CPA header-defaults") {
-		t.Fatalf("OAuth credential lost its configured default path: %+v", ua.Final)
+	if ua := rowFor(t, p, "User-Agent"); strings.HasPrefix(ua.Final.Source, "CPA header-defaults") || ua.Final.Value != codex.Headers["User-Agent"] {
+		t.Fatalf("OAuth credential prediction did not use the snapshot UA: %+v", ua.Final)
+	}
+	if len(p.NativeWarnings) != 1 || !strings.Contains(p.NativeWarnings[0], "oauth.providers.codex.header-defaults.user-agent") {
+		t.Fatalf("preview did not warn before deleting non-empty Codex header defaults: %+v", p.NativeWarnings)
 	}
 	e.lookup = func(string) (string, string, error) { return "codex", "api_key", nil }
 	p = e.preview(previewHeaders(), codex, last, true)

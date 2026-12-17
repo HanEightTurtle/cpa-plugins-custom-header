@@ -47,13 +47,14 @@ import (
 )
 
 const pluginID = "custom-header"
-const pluginVersion = "1.4.2"
+const pluginVersion = "1.4.3"
 
 // The minimum supported host remains CPA v8.1.20, whose plugin schema is 12.
-// CPA v8.1.25 still uses schema 13 and remains backward compatible with schema
-// 12; the optional body-omission capabilities do not change this plugin's contract.
-// Keep this independent of pluginabi.SchemaVersion: an SDK bump must not
-// silently raise the minimum host contract.
+// CPA v8.1.29 uses schema 15 and remains backward compatible with schema 12;
+// the optional body-omission and session-binding-advisor capabilities do not
+// change this plugin's contract. Keep this independent of
+// pluginabi.SchemaVersion: an SDK bump must not silently raise the minimum host
+// contract.
 const pluginSchemaVersion uint32 = 12
 
 // Default release repository shown in the CPA plugin metadata. Forks can

@@ -2,9 +2,9 @@ package main
 
 // Parameter snapshot from official CPA. Updating these defaults does not change
 // minimumCPAVersion or restrict which newer host versions may use the plugin.
-// v8.1.25 was reviewed against the official release: the Claude and Codex
-// fingerprint defaults below are unchanged from v8.1.22.
-const ruleVersion = "8.1.25"
+// v8.1.29 was reviewed against the official release: the Claude and Codex
+// fingerprint defaults below are unchanged from v8.1.25.
+const ruleVersion = "8.1.29"
 const codexDefaultUA = "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
 const codexDefaultOriginator = "codex-tui"
 

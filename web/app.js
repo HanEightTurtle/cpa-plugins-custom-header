@@ -177,6 +177,7 @@
     container.append(el('p', `${s.kind === 'baseline' ? '公共基线' : '最近路由'} · ${familyName(s.provider)} · ${s.protocol}${s.model ? ` · ${s.model}` : ''}${s.auth_index ? ` · 凭证 ${s.auth_index}` : ''}`, 'scenario'));
     container.append(el('p', `${s.message}${s.kind === 'latest' ? ` 请求时间：${time(s.started_at)}。` : ''} CPA ${preview.cpa_version || '版本未知'}。`, 'muted'));
     if (preview.version_warning) container.append(el('p', preview.version_warning, 'version-warning'));
+    for (const warning of preview.native_warnings || []) container.append(el('p', warning, 'version-warning'));
     container.append(comparisonTable(preview.rows));
     renderEnvironmentTime(container, preview.environment_time, '环境时间（应用预测）', 'timezone-preview');
     renderDerived(container, preview.derived_fields, '随 User-Agent 变化的字段（只读对照）', 'derived-preview', s);
@@ -491,11 +492,27 @@
       $('apply').click();
     }
   });
-  $('editor-form').addEventListener('submit', event => {
+  $('editor-form').addEventListener('submit', async event => {
     event.preventDefault();
-    const draft = state.drafts[state.family], missing = missingCodexFields(draft);
+    if (state.busy || state.loading) return;
+    const family = state.family, draft = state.drafts[family], missing = missingCodexFields(draft);
     if (missing.length > 0 && missing.length < 4) { notice('请补齐四个身份字段或将四项全部清空。', true); return; }
-    if (draft) mutate('apply', draftPayload(draft));
+    if (!draft) return;
+    if (family === 'codex') {
+      const version = draft.version, payload = draftPayload(draft);
+      let preview = draft.preview;
+      if (!preview || preview.error) {
+        try { preview = await window.customHeaderAPI('preview', payload); }
+        catch { preview = null; }
+      }
+      if (state.drafts[family] !== draft || draft.version !== version) return;
+      const warnings = preview?.native_warnings || [];
+      if (warnings.length && !window.confirm(warnings.join('\n') + '\n应用快照将删除上述非空的 CPA 原生配置，是否继续？')) {
+        notice('已取消应用，CPA 原生配置未修改。');
+        return;
+      }
+    }
+    mutate('apply', draftPayload(draft));
   });
   $('clear-draft').addEventListener('click', () => {
     if (!mayReplaceDraft()) return;

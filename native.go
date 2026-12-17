@@ -220,6 +220,7 @@ type previewDocument struct {
 	Rows                []headerComparison  `json:"rows"`
 	Reference           requestReference    `json:"reference"`
 	NativePlan          []nativePlanRow     `json:"native_plan"`
+	NativeWarnings      []string            `json:"native_warnings,omitempty"`
 	RewriteRules        []string            `json:"rewrite_rules,omitempty"`
 	LastRewrite         *rewriteObservation `json:"last_rewrite,omitempty"`
 	DerivedFields       *derivedFields      `json:"derived_fields,omitempty"`
@@ -328,6 +329,9 @@ func (e *engine) preview(headers http.Header, r record, last requestContext, obs
 		}
 		if planErr == nil {
 			_, planErr = planNative(planned, r)
+			if planErr == nil && r.Family == "codex" {
+				out.NativeWarnings = append(out.NativeWarnings, codexNativeHeaderDefaultWarnings(doc)...)
+			}
 		}
 		if planErr == nil {
 			proposed.doc = planned.config
@@ -359,7 +363,14 @@ func (e *engine) preview(headers http.Header, r record, last requestContext, obs
 	}
 	for _, name := range sortedKeys(r.Headers) {
 		method, detail := "插件 after", "在当前请求中尝试补充；凭证 headers 保持用户配置，后续仍可覆盖请求头。"
-		if field := defaultFields[name]; field != "" {
+		if r.Family == "codex" {
+			detail = "不写入 CPA 的 oauth.providers.codex.header-defaults；由 after 在每个请求按快照提供。应用 Codex 快照时会删除该配置中已存在的非空 user-agent／beta-features，并写入 upstream.codex.disable-codex-cloaking（及已索引 API-key 的开关），阻止 CPA 内置伪装改写 UA／Originator。"
+			if name == "User-Agent" {
+				detail = "不写入 CPA 的 oauth.providers.codex.header-defaults；由 after 在每个请求按快照提供。应用 Codex 快照时会删除该配置中已存在的非空 user-agent 并写入 upstream.codex.disable-codex-cloaking（及已索引 API-key 的开关），阻止 CPA 内置伪装改写 UA。"
+			} else if name == "X-Codex-Beta-Features" {
+				detail = "不写入 CPA 的 oauth.providers.codex.header-defaults；由 after 在每个请求按快照提供。应用 Codex 快照时会删除该配置中已存在的非空 beta-features；凭证配置 http-to-websockets 时普通 HTTP 请求可能改经上游 WebSocket 传输。"
+			}
+		} else if field := defaultFields[name]; field != "" {
 			method = "CPA 原生配置"
 			detail = "header-defaults." + field + "；凭证 headers 保持用户配置并按 CPA 优先级参与最终结果。"
 			if r.Family == "claude" {
@@ -367,9 +378,6 @@ func (e *engine) preview(headers http.Header, r record, last requestContext, obs
 			} else if name == "User-Agent" {
 				detail += " API-key 路径由 after 补充。"
 			}
-		}
-		if name == "X-Codex-Beta-Features" {
-			detail += " beta-features 默认值仅作用于上游 WebSocket 握手；凭证配置 http-to-websockets 时普通 HTTP 请求可能改经该传输。"
 		}
 		out.NativePlan = append(out.NativePlan, nativePlanRow{Name: name, Method: method, Detail: detail})
 	}

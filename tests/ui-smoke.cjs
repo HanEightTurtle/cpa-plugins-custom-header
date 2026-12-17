@@ -257,8 +257,8 @@ catch { playwright = require('/usr/local/lib/node_modules/@playwright/mcp/node_m
     // Advisory version notices remain visible without blocking editing/applying.
     await page.locator('#detail .configuration-comparison').waitFor();
     const originalVersionWarnings = await page.locator('#detail .version-warning').allTextContents();
-    const versionWarning = '当前 CPA 为 v9.0.0；插件继续使用基于 v8.1.25 的内置参数与规则。';
-    const logWarning = '此日志来自 CPA v9.0.0；沿用基于 v8.1.25 的日志解析规则。';
+    const versionWarning = '当前 CPA 为 v9.0.0；插件继续使用基于 v8.1.29 的内置参数与规则。';
+    const logWarning = '此日志来自 CPA v9.0.0；沿用基于 v8.1.29 的日志解析规则。';
     await page.evaluate(({ versionWarning, logWarning }) => {
       const api = window.customHeaderAPI;
       window.customHeaderAPI = async (path, payload) => {
@@ -276,6 +276,29 @@ catch { playwright = require('/usr/local/lib/node_modules/@playwright/mcp/node_m
     await refreshed(); await page.locator('#detail .configuration-comparison').waitFor();
     assert.deepEqual(await page.locator('#detail .version-warning').allTextContents(), originalVersionWarnings);
 
+    // Non-empty Codex native header-defaults show a warning and require confirmation before deletion.
+    const nativeWarning = 'oauth.providers.codex.header-defaults.user-agent 非空，应用快照会删除 oauth.providers.codex.header-defaults.user-agent。';
+    await page.evaluate(nativeWarning => {
+      const api = window.customHeaderAPI;
+      window.customHeaderAPI = async (path, payload) => {
+        const result = await api(path, payload);
+        if (path === 'preview') result.native_warnings = [nativeWarning];
+        return result;
+      };
+      window.restoreNativeWarningFixture = () => { window.customHeaderAPI = api; };
+    }, nativeWarning);
+    await page.locator('#field-user-agent').fill('codex_cli_rs/0.199.0 (Linux; x86_64)');
+    await page.waitForFunction(() => document.querySelector('#detail')?.textContent.includes('非空，应用快照会删除'));
+    acceptDiscard = false;
+    await page.locator('#apply').click();
+    await page.waitForFunction(() => document.querySelector('#notice').textContent.includes('已取消应用'));
+    acceptDiscard = true;
+    await page.locator('#apply').click();
+    await page.waitForFunction(() => /配置已保存|已停用 (Codex|Claude)/.test(document.querySelector('#notice').textContent));
+    await ready();
+    await page.evaluate(() => window.restoreNativeWarningFixture());
+    await refreshed(); await page.locator('#detail .configuration-comparison').waitFor();
+
     // Narrow layouts scroll the comparison table, not the page.
     await page.setViewportSize({ width:390, height:844 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'mobile layout overflows');
@@ -291,7 +314,7 @@ catch { playwright = require('/usr/local/lib/node_modules/@playwright/mcp/node_m
     const fallbackParent = await context.newPage();
     try {
       await fallbackParent.route(`${base}/no-bridge-fixture`, route => route.fulfill({
-        contentType:'text/html', body:'<!doctype html><iframe src="/v0/resource/plugins/custom-header/settings"></iframe>',
+        contentType:'text/html', body:'<!doctype html><iframe style="width:1200px;height:900px" src="/v0/resource/plugins/custom-header/settings"></iframe>',
       }));
       await fallbackParent.goto(`${base}/no-bridge-fixture`);
       const fallbackFrame = fallbackParent.frameLocator('iframe');
@@ -304,7 +327,7 @@ catch { playwright = require('/usr/local/lib/node_modules/@playwright/mcp/node_m
     const bridgeContext = await browser.newContext();
     try {
       const parent = await bridgeContext.newPage();
-      await parent.route(`${base}/cpamp-fixture`, route => route.fulfill({ contentType:'text/html', body:`<!doctype html><iframe src="/v0/resource/plugins/custom-header/settings"></iframe><script>
+      await parent.route(`${base}/cpamp-fixture`, route => route.fulfill({ contentType:'text/html', body:`<!doctype html><iframe style="width:1200px;height:900px" src="/v0/resource/plugins/custom-header/settings"></iframe><script>
         window.bridgeCalls = 0;
         addEventListener('message', async event => {
           const data = event.data;

@@ -367,7 +367,7 @@ func (e *engine) after(req pluginapi.RequestInterceptRequest) pluginapi.RequestI
 	}
 	index, _ := req.Metadata["selected_auth_index"].(string)
 	selectedID, _ := req.Metadata["selected_auth_id"].(string)
-	provider, configKey, apiKey, err := e.selectedProvider(selectedID, index)
+	provider, configKey, _, err := e.selectedProvider(selectedID, index)
 	e.mu.Lock()
 	blocked = e.transition || len(e.doc.Recovery) > 0 || e.loadBlocked
 	active := e.doc.Applied[provider]
@@ -418,14 +418,9 @@ func (e *engine) after(req pluginapi.RequestInterceptRequest) pluginapi.RequestI
 	e.mu.Lock()
 	e.lookupError = ""
 	e.mu.Unlock()
+	// Identity headers are supplied per request by this callback for every
+	// provider; native configuration only coordinates CPA behavior switches.
 	headers := cloneHeaders(selected.Record.Headers)
-	if selected.Native != nil {
-		for name := range headers {
-			if selected.Native.handles(provider, name, apiKey) {
-				delete(headers, name)
-			}
-		}
-	}
 	response := pluginapi.RequestInterceptResponse{Headers: httpHeaders(headers), ClearHeaders: sortedKeys(headers)}
 	// The title-helper purpose tag is hop-local: classify locally, never forward.
 	if singleHeader(req.Headers, titleHelperPurposeHeader) != "" {
