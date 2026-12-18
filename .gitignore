@@ -5,5 +5,6 @@
 *.test
 custom-header.json
 /cliproxyapi-custom-header
-# Local-only collaboration notes (also listed in .git/info/exclude).
+# Local-only collaboration notes and maintenance records (also listed in .git/info/exclude).
 /AGENTS.md
+/.local/

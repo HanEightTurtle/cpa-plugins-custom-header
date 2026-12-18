@@ -1,8 +1,6 @@
 # 客户端分类（UA）
 
-本文是“按客户端类别差异化”的设计说明与实现知识清单。当前版本只按入站 `User-Agent` 分类，不做防伪；以后需要校验时，在网关前增加一层 UA 与字段校验，插件本身不承担该职责。
-
-状态：P1、P2、P1.5、P3-lite、标题辅助请求与管理界面改版已实现（`classify.go`、`identity_plan.go`、`class_observation.go`、`session_derivation.go`、`title_helper.go`、成员分组过滤与测试）。
+本文记录当前客户端分类规则、身份补齐策略和对应实现触点。插件只按入站 `User-Agent`（必要时用 `Originator` 兜底）分类，不做防伪；需要校验时在网关前增加 UA 与字段校验，插件本身不承担该职责。
 
 ## 1. 目标与边界
 
@@ -24,20 +22,20 @@
 | 概念 | 含义 | 是否随类别变化 |
 | --- | --- | --- |
 | Family | 要冒充的身份集：`claude` / `codex` | 否，由渠道决定 |
-| ClientClass | 谁在调用：`codex-tui` / `dsh` / …（本文新增） | 是 |
+| ClientClass | 谁在调用：`codex-tui` / `dsh` / … | 是 |
 | Flavor | 冒充身份的风味：`tui` / `desktop` / `hapi` | 否，来自应用快照 UA |
 | Applied | 渠道级身份快照；`after` 对 **所有** 该渠道请求应用 | 否 |
 
-关键区分：`codexFlavor` 取的是**应用快照改写后的 UA**（`engine.go:393-398`），不是调用方 UA。调用方类别只影响“元数据是否补造”，不影响 UA/Originator/Beta 的应用值。
+关键区分：`codexFlavor` 取的是**应用快照改写后的 UA**，不是调用方 UA。调用方类别只影响“元数据是否补造”，不影响 UA/Originator/Beta 的应用值。
 
-## 3. 现状与耦合
+## 3. 分类与现有代码的耦合
 
-- `familyOf` 只有 `claude` / `codex` 二值（`headers.go:70`），未知调用方和第三方客户端无法区分。
-- `after` 用 `pending.Context.Family != "codex"` 判定补造（`engine.go:411-413`），所有未知调用方共用一条路径。
-- `codexFlavor` 从应用快照 UA 推 tui/desktop/hapi（`codex_synthesis.go:318`），与调用方类别无关。
-- 捕获被 family 卡住：`allowedFields[family]` + `filterHeaders`（`headers.go:19`、`headers.go:106`）。
-- `record` 与 `requestContext` 没有类别字段（`engine.go:51`、`observation.go:11`）。
-- 未知调用方在 `before` 的 `family == ""` 处早退（`engine.go:244-246`），`pending.Context` 保持零值；`after` 目前依赖这个零值表示“非 Codex”。
+- `familyOf` 只返回 `claude` / `codex` 二值（`headers.go`），类别由 `classify` 单独给出；未知调用方和第三方客户端统一为 `unknown`。
+- `after` 通过 `pending.Class.identityPlan()` 的 `fills()` 决定是否为非官方 Codex 调用方补造元数据（`engine.go`），各类别共用 `codex_synthesis.go`。
+- `codexFlavor` 从应用快照 UA 推 tui/desktop/hapi（`codex_synthesis.go`），与调用方类别无关。
+- 捕获由 `allowedFields[family]` 与 `filterHeaders`（`headers.go`）限制在 Claude / Codex 家族。
+- `record` 与 `requestContext` 不保存调用方类别；类别只在单次请求的 `pendingRequest.Class` 中保留。
+- 未知调用方在 `before` 的 `family == ""` 处早退，但 `pendingRequest.Class` 已在 `identifyFamily` 前写入，因此 `after` 仍能取得类别。
 
 ## 4. UA 事实表
 
@@ -45,7 +43,7 @@
 
 | ClientClass | UA 前缀 | 样例 | 来源 / 备注 |
 | --- | --- | --- | --- |
-| `claude-code` | `claude-cli/`、`claude-code/` | `claude-cli/2.1.321 (external, cli)` | 仓库内置默认值；含 Claude Desktop 的 Code 模式 |
+| `claude-code` | `claude-cli/`、`claude-code/` | `claude-cli/2.1.351 (external, cli)` | 仓库内置默认值；含 Claude Desktop 的 Code 模式 |
 | `codex-tui` | `codex_cli_rs/`、`codex-tui/`、`codex-cli/` | `codex_cli_rs/0.175.0 (Darwin 25.0.0; arm64) iTerm.app/3.6.11` | Codex 默认 originator 为 `codex_cli_rs`（`codex-rs/login/src/auth/default_client.rs:152`） |
 | `codex-exec` | `codex_exec/`、`codex-exec/` | `codex_exec/0.175.0 (...)` | `exec` 将 originator 设为 `codex_exec`（`codex-rs/exec/src/lib.rs:303`） |
 | `codex-desktop` | `codex_desktop/`、`codex-desktop/`、`codex desktop/` | `codex_desktop/<ver> (...)` | 客户端名 `Codex Desktop` |
@@ -55,11 +53,11 @@
 | `dsh` | `deepseek-harness/` | `deepseek-harness/0.2.2-rc.5 (+https://github.com/deepseek-ai/deepseek-harness)` | DSH 强制注入（`dsh-llm/src/attribution.ts`）；可带 `DSH_USER_AGENT_SUFFIX` |
 | `unknown` | 其他 | — | 保持当前行为 |
 
-Codex UA 的构造是 `<originator>/<ver> (<OS> <ver>; <arch>) <terminal UA>`；`familyOf` 现有的前缀表（`headers.go:76`）缺 `codex_exec/`（下划线）、`codex_atlas/`、`codex_chatgpt_desktop/`，按 UA 分类时需要补齐。
+Codex UA 的构造是 `<originator>/<ver> (<OS> <ver>; <arch>) <terminal UA>`；`familyOf` 的前缀表（`headers.go`）包含 `codex_exec/`（下划线）、`codex_atlas/`、`codex_chatgpt_desktop/` 等前缀，`classify` 的 `classPrefixes` 与之保持同步。
 
 DSH 的 UA 由两部分保证：`product/version (+url)`，以及可选的启动后缀。版本来自 DSH 包元数据，升级会变；分类只看前缀，若以后要卡最低版本，按 `gatekeeper` 的方式解析 `/` 后的版本（`0.2.2-rc.5` 这类预发布版本可以被现有 `parseVersion` 解析）。
 
-## 5. 分类规则（P1）
+## 5. 分类规则
 
 ```go
 type clientClass string
@@ -85,22 +83,22 @@ func classify(headers http.Header) clientClass
 1. 有序前缀表，first match wins；`hapi`、`codex_desktop` 等具体项排在通用 `codex` 之前。
 2. UA 为主；UA 为空或无法匹配时用 `Originator` 兜底（`codex_` 前缀 → codex 类，`hapi` → hapi）。
 3. 空值或无法识别 → `unknown`。
-4. 混合身份（UA 与 Originator 指向不同 family）仍由 `identifyFamily` 拒绝（`gatekeeper.go:122`）；`classify` 不改变该判定。
-5. **不要把 `dsh` 加进 `familyOf`**。`gatekeeper.check` 的 `minimum` 只区分 codex 与非 codex（`gatekeeper.go:141-145`），新增 family 会让 DSH 误用 Claude 最低版本；`Applied` 也会多出一个无意义的渠道。
+4. 混合身份（UA 与 Originator 指向不同 family）仍由 `identifyFamily` 拒绝（`gatekeeper.go`）；`classify` 不改变该判定。
+5. **不要把 `dsh` 加进 `familyOf`**。`gatekeeper.check` 的 `minimum` 只区分 codex 与非 codex（`gatekeeper.go`），新增 family 会让 DSH 误用 Claude 最低版本；`Applied` 也会多出一个无意义的渠道。
 
-`needsCodexFill` 在 P1 与现状严格等价：
+`needsCodexFill` 与当前分类表一致：
 
 ```go
 func (c clientClass) needsCodexFill() bool { return c.family() != "codex" }
 ```
 
-其中 `family()` 对 `dsh` / `unknown` 返回空串。这样 P1 的线上结果不变；P2 再讨论“官方 Claude 误落到 codex 渠道”是否需要区别处理。
+其中 `family()` 对 `dsh` / `unknown` 返回空串，官方类返回对应家族。
 
 ## 6. 存储与上下文
 
-- **class 不参与 `recordID`**（`featureRecordID`，`timezone.go:68`）。它是 UA 的派生值，写进哈希只会打散已有记录。
-- `pendingRequest` 增加 `Class clientClass`（`engine.go:77`），**必须在 `identifyFamily` 之前写入**（`engine.go:240` 之前）。否则未知调用方在 `family == ""` 早退后，`after` 读不到类别。
-- `requestContext` 增加 `Class`（`observation.go:11`），只在已识别 family（会持久化的路径）里赋值；`validateContext`（`observation.go:61`）对空值宽容。
+- **class 不参与 `recordID`**（`featureRecordID`，`timezone.go`）。它是 UA 的派生值，写进哈希只会打散已有记录。
+- `pendingRequest.Class`（`engine.go`）**必须在 `identifyFamily` 之前写入**。否则未知调用方在 `family == ""` 早退后，`after` 读不到类别。
+- `requestContext` 不保存类别；`recordID`、历史记录和启用快照也不含类别。
 - 以后要让 DSH 出现在历史快照里，应做 **class 级捕获策略**（独立的 `fieldPolicy` 与观察记录），而不是新增 family。这样 `Applied` 仍只有 claude/codex，gatekeeper 也不会被新 family 影响。
 
 ## 7. 类别改变什么、不改变什么
@@ -112,13 +110,13 @@ func (c clientClass) needsCodexFill() bool { return c.family() != "codex" }
 - 官方 Codex 类（`codex-*`、`hapi`）：不补造；调用方自带的 turn metadata 与 `client_metadata` 保留，`installation_id` 仍可被应用快照覆盖。
 - `dsh` / `unknown`：按现有规则补造（`codex_synthesis.go`）。
 
-P2 之后再由每类 plan 决定具体字段来源。
+每类 plan 决定具体字段来源。
 
-## 8. IdentityPlan 草表（P2）
+## 8. 身份补齐计划（IdentityPlan）
 
 只针对元数据/正文；UA、Originator、Beta、`installation_id` 的**应用值**由渠道快照决定，不在此表。
 
-实现对应 `identity_plan.go`：按成员分组（Identity / Runtime / Timing / Model）保存 `sourceInbound` / `sourceDerive` / `sourceOmit`，另有 `BodyClientMetadata` 与 `CompanionHeaders` 两个容器开关。`clientClass.identityPlan()` 生成表——官方类为零值（不合成），DSH/未知为全 `sourceDerive`。P2 下每个类别要么全 derive、要么完全不合成，所以输出与 P1 逐字节一致；分组的意义是以后可以按组收紧（例如 DSH 不再合成 `workspaces`），而不用改合成代码。
+实现见 `identity_plan.go`：按成员分组（Identity / Runtime / Timing / Model）保存 `sourceInbound` / `sourceDerive` / `sourceOmit`，另有 `BodyClientMetadata` 与 `CompanionHeaders` 两个容器开关。`clientClass.identityPlan()` 生成表——官方类为零值（不合成），DSH/未知为全 `sourceDerive`。当前每个类别要么全 derive、要么完全不合成；分组让以后可以按组收紧（例如 DSH 不再合成 `workspaces`），而不用改合成代码。
 
 | 字段 | 官方 Codex | HAPI | DSH | 未知 |
 | --- | --- | --- | --- | --- |
@@ -137,7 +135,7 @@ P2 之后再由每类 plan 决定具体字段来源。
 
 `client_metadata` 是整体开关：plan 要么创建完整容器，要么完全不碰调用方正文；以后若要做“部分正文成员”，需要把该开关拆成成员级 plan。
 
-注意：CPA 在 `after` 钩子之后才把 Chat / Claude 正文转换为 Responses（`metadata.go:430-433`），所以非 Responses 形状只能补请求头，不能创建正文 `client_metadata`。
+注意：CPA 在 `after` 钩子之后才把 Chat / Claude 正文转换为 Responses（见 `metadata.go`），所以非 Responses 形状只能补请求头，不能创建正文 `client_metadata`。
 
 ### 标题辅助请求
 
@@ -149,37 +147,37 @@ DSH 的会话标题请求（`purpose: 'session-title'`）由 DSH 的 `plain-sess
 
 这是唯一读取提示词前缀的判定，只用于分类，不参与身份值推导；识别失败时退回普通补齐，不会拒绝请求。
 
-## 9. Session policy（P3-lite，已实现）
+## 9. Session policy
 
 实现为 `session_derivation.go` 的 `sessionPolicy`（可比较的 bool 表）：
 
 - 官方类：零值，`derive` 返回空，不参与合成；
 - DSH/未知：`derivedSessionPolicy`，按 `prompt_cache_key` → `Session-Id` → `Thread-Id` → `X-Client-Request-Id` → 调用方 scope 取第一个非空值，再去前缀、规范为 UUID；
-- `prompt_cache_key` 优先：CPA 以它作为上游缓存键，合成的 `session_id`/`thread_id` 必须跟随同一个值。P3 修正了旧代码 `Session-Id` 优先的顺序；
+- `prompt_cache_key` 优先：CPA 以它作为上游缓存键，合成的 `session_id`/`thread_id` 必须跟随同一个值；
 - `root` 不在 CPA 侧：软分叉共享由 DSH 侧 `share-seeded-root` 改写 `sessionId` 完成，CPA 只透传。
 
 `root` 的前提仍是同模型、同 reasoning effort、同 tools、同一账号、TTL 内；DSH 的普通 fork / 子代理默认仍使用自己的 session id。
 
 ## 10. 代码触点
 
-| 位置 | 改动 |
+| 位置 | 当前实现 |
 | --- | --- |
-| `headers.go:70` `familyOf` | 补齐 `codex_exec/`、`codex_atlas/`、`codex_chatgpt_desktop/` 等前缀（P1，已实现） |
-| 新增 `classify.go` | 类别常量、前缀表、`family()` / `needsCodexFill()` / `label()`（P1，已实现） |
-| `gatekeeper.go:122` `identifyFamily` | 不改；保持冲突拒绝 |
-| `engine.go:77` `pendingRequest` | 增加 `Class`，在 `identifyFamily` 前赋值（P1，已实现） |
-| `engine.go:411-413` | `Family != "codex"` → `pending.Class.identityPlan()` 的 `fills()`（P1/P2，已实现） |
-| 新增 `identity_plan.go` | `fieldSource`、`identityPlan`、按类生成表（P2，已实现） |
-| 新增 `session_derivation.go` | 有序来源、`prompt_cache_key` 优先、scope 回退与测试（P3-lite，已实现） |
-| 新增 `class_observation.go` | DSH 类别观察的类型、校验、排序与存储上限（P1.5，已实现） |
-| 新增 `title_helper.go` | 标题辅助请求识别与 title 形状的 `client_metadata`（已实现） |
-| `engine.go` | `before` 捕获 DSH 观察、`after` 补上游/模型、`complete` 落库、`expire` 过期、`cloneDocument`（P1.5，已实现） |
-| `management.go` | `/status.classes` 只读列表（P1.5，已实现） |
-| `store.go` | 载入时校验 `classes`，旧文件缺失时初始化为空（P1.5，已实现） |
-| `codex_synthesis.go` | `codexFill.Plan` 与成员分组过滤；成员顺序保持不变（P2，已实现） |
-| `metadata.go` | 正文容器与伴随头的 plan 开关（P2，已实现） |
-| `codex_synthesis.go:318` `codexFlavor` | 不改；继续从应用快照 UA 取风味 |
-| `web/app.js` | “客户端类别观察”面板，只读展示 `/status.classes`（P1.5，已实现） |
+| `headers.go` `familyOf` | 家族识别前缀表（含 `codex_exec/`、`codex_atlas/`、`codex_chatgpt_desktop/` 等） |
+| `classify.go` | 类别常量、前缀表、`family()` / `needsCodexFill()` / `label()` |
+| `gatekeeper.go` `identifyFamily` | 家族冲突拒绝 |
+| `engine.go` `pendingRequest` | 保存 `Class`，在 `identifyFamily` 前赋值 |
+| `engine.go` `after` | 通过 `pending.Class.identityPlan()` 的 `fills()` 决定补齐 |
+| `identity_plan.go` | `fieldSource`、`identityPlan`、按类生成表 |
+| `session_derivation.go` | 有序来源、`prompt_cache_key` 优先、scope 回退与测试 |
+| `class_observation.go` | DSH 类别观察的类型、校验、排序与存储上限 |
+| `title_helper.go` | 标题辅助请求识别与 title 形状的 `client_metadata` |
+| `engine.go` | `before` 捕获 DSH 观察、`after` 补上游/模型、`complete` 落库、`expire` 过期、`cloneDocument` |
+| `management.go` | `/status.classes` 只读列表 |
+| `store.go` | 载入时校验 `classes`，旧文件缺失时初始化为空 |
+| `codex_synthesis.go` | `codexFill.Plan` 与成员分组过滤；成员顺序保持不变 |
+| `metadata.go` | 正文容器与伴随头的 plan 开关 |
+| `codex_synthesis.go` `codexFlavor` | 从应用快照 UA 取风味 |
+| `web/app.js` | “客户端类别观察”面板，只读展示 `/status.classes` |
 
 ## 11. 测试 fixture
 
@@ -193,7 +191,7 @@ DSH 的会话标题请求（`purpose: 'session-title'`）由 DSH 的 `plain-sess
 | 4 | `codex_desktop/0.175.0 (Mac OS 26.5.2; arm64)` | `codex-desktop` |
 | 5 | `codex_vscode/0.175.0 (Linux 6.8.0; x86_64)` | `codex-vscode` |
 | 6 | `hapi/0.175.0 (Linux 6.8.0; x86_64)` | `hapi` |
-| 7 | `claude-cli/2.1.321 (external, cli)` | `claude-code` |
+| 7 | `claude-cli/2.1.351 (external, cli)` | `claude-code` |
 | 8 | `deepseek-harness/0.2.2-rc.5 (+https://github.com/deepseek-ai/deepseek-harness)` | `dsh` |
 | 9 | `deepseek-harness/0.2.2-rc.5 (+https://github.com/deepseek-ai/deepseek-harness) dsh-profile/web` | `dsh` |
 | 10 | `curl/8.5.0` | `unknown` |
@@ -202,21 +200,21 @@ DSH 的会话标题请求（`purpose: 'session-title'`）由 DSH 的 `plain-sess
 
 1. 上表逐条匹配；
 2. `unknown` 仍走现有补造；
-3. `dsh` 仍走现有补造（P1 行为不变）；
+3. `dsh` 走现有补造；
 4. 官方 `codex-*` 不补造；
 5. 新增的 `familyOf` 前缀不会把 DSH 判成 codex；
 6. 线上 UA / Originator / Beta 的最终值仍等于应用快照（回归测试）。
 
-## 12. 实施顺序
+## 12. 模块对应
 
-- **P1（最小，已实现）**：`classify` + `pendingRequest.Class` + 补齐 codex UA 前缀 + 测试。线上结果与现状等价（除了此前漏识别为 codex 的 exec/atlas 类）。
-- **P1.5（已实现，可见性）**：DSH 请求在 `before` 生成一条只读类别观察，`after` 补上游/模型，`complete` 落库；`/status.classes` 与管理页“客户端类别观察”面板展示。它不是快照，`Applied` 仍不接受 DSH。
-- **P2（已实现）**：`buildCodexFill` 的隐式规则改为第 8 节的显式 plan（`identity_plan.go`），按成员分组过滤；当前类别输出逐字节不变，现有 golden/集成测试覆盖。
-- **标题辅助请求（已实现）**：优先用 `X-Dsh-Request-Purpose: session-title` hop-local 头识别 DSH 的 session-title 请求，缺失时退回标题指令前缀；只写 `thread_source: thread_title`，不套用主 turn 身份；识别失败退回普通补齐。
-- **P3-lite（已实现）**：`sessionPolicy` 抽取为 `session_derivation.go`，来源顺序改为 `prompt_cache_key` 优先；`root` 不在 CPA 侧，软分叉共享由 DSH 的 `share-seeded-root` 负责。
+- 分类与类别行为：`classify.go`，在 `engine.go` 的 `before` 中写入 `pendingRequest.Class`，`after` 按 `identityPlan` 决定补齐。
+- 可见性：DSH 请求在 `before` 生成只读类别观察并在 `complete` 落库，`/status.classes` 与页面“客户端类别观察”面板展示；它不是历史快照，`Applied` 不接受 DSH。
+- 身份补齐：`identity_plan.go` 的分组 plan 与 `codex_synthesis.go` 的成员过滤共同决定请求头和正文 `client_metadata` 的补造，见第 8 节。
+- 标题辅助请求：`title_helper.go` 优先识别 `X-Dsh-Request-Purpose: session-title` hop-local 头，缺失时退回标题指令前缀；只写 `thread_source: thread_title`，不套用主 turn 身份；识别失败退回普通补齐。
+- 会话派生：`session_derivation.go` 的 `sessionPolicy` 按 `prompt_cache_key` → `Session-Id` → `Thread-Id` → `X-Client-Request-Id` → 调用方 scope 取值；`root` 不在 CPA 侧，软分叉共享由 DSH 的 `share-seeded-root` 负责。
 
 ## 13. 自用标准的风险
 
 - UA 可伪造，接受；需要时在网关前做 UA 与字段校验，插件不感知。
-- P1.5 之后 DSH 会以只读类别观察出现在管理页，但不会生成历史快照或可应用配置；要调整 DSH 的补造行为仍走 Codex 渠道的应用快照。
+- DSH 会以只读类别观察出现在管理页，但不会生成历史快照或可应用配置；要调整 DSH 的补造行为仍走 Codex 渠道的应用快照。
 - 补齐 `codex_exec/` 等前缀会让这些客户端从“未知（补造）”变为“官方（不补造）”，属于有意的行为变化，需要在发布说明中写明。

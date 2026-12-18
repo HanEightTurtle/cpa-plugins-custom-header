@@ -22,7 +22,7 @@ func TestClassifyClients(t *testing.T) {
 		{"codex atlas", "codex_atlas/0.175.0 (Linux 6.8.0; x86_64)", "", classCodexAtlas},
 		{"codex chatgpt desktop", "codex_chatgpt_desktop/0.175.0 (Linux 6.8.0; x86_64)", "", classCodexAtlas},
 		{"hapi", "hapi/0.166.0 (Debian 12.0.0; x86_64) unknown (hapi; 1)", "", classHAPI},
-		{"claude", "claude-cli/2.1.321 (external, cli)", "", classClaudeCode},
+		{"claude", "claude-cli/2.1.351 (external, cli)", "", classClaudeCode},
 		{"claude desktop code", "claude-cli/2.1.303 (external, claude-desktop, agent-sdk/0.3.303)", "", classClaudeCode},
 		{"dsh", "deepseek-harness/0.2.2-rc.5 (+https://github.com/deepseek-ai/deepseek-harness)", "", classDSH},
 		{"dsh launch suffix", "deepseek-harness/0.2.2-rc.5 (+https://github.com/deepseek-ai/deepseek-harness) dsh-profile/web", "", classDSH},
